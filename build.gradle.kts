@@ -99,9 +99,9 @@ subprojects {
         // Named-module consumers must see the annotation module while javac
         // resolves our `requires static transitive` descriptors. It remains
         // absent from every runtime classpath.
-        add("compileOnlyApi", "org.jspecify:jspecify:1.0.0")
-        add("testImplementation", "org.jspecify:jspecify:1.0.0")
-        add("testImplementation", platform("org.junit:junit-bom:6.0.3"))
+        add("compileOnlyApi", "org.jspecify:jspecify:1.0.1")
+        add("testImplementation", "org.jspecify:jspecify:1.0.1")
+        add("testImplementation", platform("org.junit:junit-bom:6.1.3"))
         add("testImplementation", "org.junit.jupiter:junit-jupiter")
         add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
     }
