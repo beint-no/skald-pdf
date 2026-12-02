@@ -14,7 +14,7 @@ Flate, and existing ReAI consumers are unchanged.
 
 ## Application integration
 
-Add `no.beint.skaldpdf:skald-optimize-jxl:1.23.4`, install libjxl 0.11 or newer
+Add `no.beint.skaldpdf:skald-optimize-jxl:1.23.5`, install libjxl 0.11 or newer
 (Homebrew `jpeg-xl`, Debian/Ubuntu `libjxl0.11` or the distribution's current
 runtime package), and grant native access to `org.skaldpdf.codec` on the module
 path or `ALL-UNNAMED` on the class path. Use `SKALD_JXL` to override the library

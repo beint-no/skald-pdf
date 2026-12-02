@@ -1356,16 +1356,16 @@ final class NativePdfParser {
                 require(isNumber(token), "Unexpected PDF token: " + token);
                 var position = cursor.position();
                 if (isInteger(token)) {
-                    try {
-                        var second = cursor.readToken();
-                        if (isInteger(second)) {
-                            var third = cursor.readToken();
-                            if (third.equals("R")) {
+                    var second = cursor.readTokenOrNull();
+                    if (second != null && isInteger(second)) {
+                        var third = cursor.readTokenOrNull();
+                        if ("R".equals(third)) {
+                            try {
                                 yield new CosReference(Integer.parseInt(token), Integer.parseInt(second));
+                            } catch (NumberFormatException ignored) {
+                                // Restore and return the first number.
                             }
                         }
-                    } catch (IllegalArgumentException ignored) {
-                        // Restore and return the first number.
                     }
                     cursor.position(position);
                 }
@@ -2118,18 +2118,43 @@ final class NativePdfParser {
 
         boolean peekKeyword(String keyword) {
             var saved = position;
-            try {
-                return readToken().equals(keyword);
-            } catch (IllegalArgumentException ignored) {
-                return false;
-            } finally {
+            skipWhitespace();
+            var length = keyword.length();
+            if (length == 0 || position + length > bytes.length) {
                 position = saved;
+                return false;
             }
+            for (int i = 0; i < length; i++) {
+                var ch = bytes[position + i] & 0xff;
+                if (ch != keyword.charAt(i) || isDelimiter(ch)) {
+                    position = saved;
+                    return false;
+                }
+            }
+            var end = position + length;
+            var matches = end == bytes.length || isDelimiter(bytes[end] & 0xff);
+            position = saved;
+            return matches;
         }
 
         void expectKeyword(String keyword) {
             var token = readToken();
             require(token.equals(keyword), "Expected " + keyword + " but found " + token);
+        }
+
+        @Nullable String readTokenOrNull() {
+            skipWhitespace();
+            if (position >= bytes.length) {
+                return null;
+            }
+            var start = position;
+            while (position < bytes.length && !isDelimiter(bytes[position] & 0xff)) {
+                position++;
+            }
+            if (position == start) {
+                return null;
+            }
+            return new String(bytes, start, position - start, StandardCharsets.ISO_8859_1);
         }
 
         String readToken() {
