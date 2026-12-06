@@ -126,7 +126,7 @@ class PdfCompositionTest {
             document.save(ownerOnly);
         }
         assertThrows(IllegalArgumentException.class,
-            () -> Pdf.merge(List.of(ownerOnly.toByteArray(), source)));
+            () -> Pdf.merge(ownerOnly.toByteArray(), source));
     }
 
     private static byte[] onePage(String title) {
