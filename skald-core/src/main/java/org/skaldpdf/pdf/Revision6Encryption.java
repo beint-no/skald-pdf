@@ -101,7 +101,7 @@ final class Revision6Encryption {
         return cipher.doFinal(plaintext);
     }
 
-    private static byte[] computeHash2B(byte[] input, byte[] password, byte[] userKey)
+    static byte[] computeHash2B(byte[] input, byte[] password, byte[] userKey)
         throws GeneralSecurityException {
         var digest = MessageDigest.getInstance("SHA-256");
         var k = digest.digest(input);

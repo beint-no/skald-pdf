@@ -52,6 +52,7 @@ final class NativePdfParser {
     private CosReference root;
     private CosDictionary trailer;
     private boolean encrypted;
+    private @Nullable StandardDecryption decryption;
     private boolean hasPreviousRevision;
     private final int startXref;
     private final List<ImportedPage> pages;
@@ -78,7 +79,12 @@ final class NativePdfParser {
         require(headerVersion.matches("(?:1\\.[0-7]|2\\.0)"), "Unsupported PDF header version");
         startXref = intExact(findStartXref(), "startxref offset");
         readCrossReferences(startXref);
-        require(!encrypted, "Encrypted PDFs are not supported");
+        if (encrypted) {
+            var encrypt = dictionary(resolve(trailer.get("Encrypt")), "trailer Encrypt");
+            var id = resolve(trailer.get("ID")) instanceof CosArray ids && !ids.values().isEmpty()
+                && resolve(ids.values().getFirst()) instanceof CosString first ? first.bytes() : new byte[0];
+            decryption = StandardDecryption.withoutPassword(encrypt, id, this::resolve);
+        }
         require(root != null, "PDF trailer has no Root reference");
         pages = List.copyOf(readPages());
     }
@@ -179,6 +185,11 @@ final class NativePdfParser {
             value = value * 10 + digit;
         }
         return value;
+    }
+
+    /** Whether the file is encrypted; its objects are then read decrypted and must not be rewritten. */
+    boolean encrypted() {
+        return encrypted;
     }
 
     int startXref() {
@@ -1298,6 +1309,9 @@ final class NativePdfParser {
                 cursor.expectKeyword("endstream");
             }
             value = new CosStream(dictionary, bytes);
+        }
+        if (decryption != null) {
+            value = decryption.decrypt(value, object, generation);
         }
         return new IndirectObject(object, generation, value);
     }

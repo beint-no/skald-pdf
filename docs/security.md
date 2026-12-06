@@ -19,7 +19,10 @@ Current parser limits include:
 
 Object cycles, invalid references, unsupported filters required for structure,
 malformed page trees, invalid font tables, non-finite PDF numbers, and encrypted
-documents fail closed with an exception. Characters the embedded face does not
+documents that need a password fail closed with an exception. An encrypted
+document that opens without a password can be inspected (`PdfDocument.isEncrypted()`,
+page count) but every rewrite, stamp, signature, copy and text extraction refuses it,
+so Skald never strips the owner's restrictions. Characters the embedded face does not
 contain use glyph 0 (`.notdef`) instead of aborting a business document.
 
 Imported pages are treated as inert data. Composition and stamping drop page

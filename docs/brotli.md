@@ -54,7 +54,7 @@ boolean canReadBrotli = Compression.brotliDecodingAvailable();
 Absent a decoder, conventional PDFs still work. Brotli images stay opaque and
 cannot be recompressed; structural streams that need Brotli decoding fail with
 an installation message. Preserving an encoded image is not the same as being
-able to decode it. Skald's existing limitation on reading encrypted PDFs remains.
+able to decode it. Encrypted PDFs are still never rewritten.
 
 Shared dictionaries and RFC 9841 framing are not enabled, as required by the PDF
 extension. One stream must consume all its input: truncated, malformed, trailing

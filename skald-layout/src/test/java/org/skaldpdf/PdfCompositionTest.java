@@ -117,6 +117,16 @@ class PdfCompositionTest {
             document.save(encrypted);
         }
         assertThrows(IllegalArgumentException.class, () -> new PdfDocument(new PdfReader(encrypted.toByteArray())));
+
+        var ownerOnly = new ByteArrayOutputStream();
+        try (var document = org.apache.pdfbox.Loader.loadPDF(source)) {
+            var policy = new StandardProtectionPolicy("owner", "", new AccessPermission());
+            policy.setEncryptionKeyLength(128);
+            document.protect(policy);
+            document.save(ownerOnly);
+        }
+        assertThrows(IllegalArgumentException.class,
+            () -> Pdf.merge(List.of(ownerOnly.toByteArray(), source)));
     }
 
     private static byte[] onePage(String title) {

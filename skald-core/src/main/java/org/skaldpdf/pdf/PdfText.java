@@ -41,6 +41,9 @@ public final class PdfText {
     public static List<String> extractPages(byte[] pdf) {
         Objects.requireNonNull(pdf, "pdf");
         var parser = new NativePdfParser(pdf);
+        if (parser.encrypted()) {
+            throw new IllegalArgumentException("Encrypted PDFs are not supported");
+        }
         var pages = parser.pages();
         var result = new ArrayList<String>(pages.size());
         // Pages usually share font objects; resolved objects are cached by the parser, so

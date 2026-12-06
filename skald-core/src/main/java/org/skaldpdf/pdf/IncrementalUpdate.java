@@ -37,6 +37,9 @@ public final class IncrementalUpdate {
                 "A second signature on a sealed file must be invisible; visible widgets need a page rewrite");
         }
         var parser = new NativePdfParser(pdf);
+        if (parser.encrypted()) {
+            throw new IllegalArgumentException("Encrypted PDFs cannot be signed");
+        }
         var sigNumber = parser.maximumObjectNumber() + 1;
         var widgetNumber = sigNumber + 1;
         var catalogNumber = parser.catalogReference().objectNumber();
