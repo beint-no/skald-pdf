@@ -19,7 +19,7 @@
 | Composition | merge, copy pages, stamp existing pages, resolve indirect Contents/Annots, strip Launch/JS and other unsafe imported actions |
 | Parsing | xref tables/streams, object streams, hybrid references, revisions, predictors |
 | Signatures | reserved signature field in core; optional `skald-sign` CMS / PAdES-B-B; incremental second seal; rewrite of sealed files fails closed |
-| Encryption | PDF 2.0 revision 6 AES-256 (`PdfEncryption`) on write; encrypted input is not parsed |
+| Encryption | PDF 2.0 revision 6 AES-256 (`PdfEncryption`) on write; encrypted input that opens without a password (RC4, AES-128, AES-256) is read for inspection only |
 | Image ingest | optional `skald-image`: JDK codecs plus TurboJPEG, libheif (HEIC/AVIF), libjxl (JPEG XL ingest only) via FFM; absent native libraries are skipped |
 | Runtime | JDK 27+, JSpecify `@NullMarked`; ordinary modules have zero third-party Java runtime dependencies; optional JPEGli uses Glimt FFM + bundled natives |
 
@@ -31,7 +31,7 @@
 | PDF/A | requires output intents, metadata rules, color management, and profile validation |
 | Qualified signatures (QES) | requires a QTSP, a qualified certificate, and a QSCD — not a library |
 | PAdES-B-T / B-LT / B-LTA | needs a timestamp authority and revocation material |
-| Decrypt / stamp encrypted files | write-only AES-256; received encrypted PDFs still fail closed |
+| Rewrite / stamp encrypted files | encrypted input is never rewritten, stamped, signed or copied from; files that need a password fail closed |
 | Interactive forms | outside the current transactional-document scope |
 | HTML, CSS, SVG | large independent rendering languages; better as optional adapters |
 | Complex-script shaping | needs a focused OpenType shaping engine or optional integration |

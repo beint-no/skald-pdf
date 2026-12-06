@@ -61,6 +61,9 @@ public final class PdfDocument implements AutoCloseable {
                     "Rewriting a sealed PDF would invalidate its signatures; use PdfSigner.sign to add another seal");
             }
             sourceParser = NativePdfParser.fromOwned(bytes);
+            if (writer != null && sourceParser.encrypted()) {
+                throw new IllegalArgumentException("Encrypted PDFs can be inspected but not rewritten");
+            }
             sourceParser.pages().forEach(page -> pages.add(new PdfPage(this, page)));
         } catch (RuntimeException exception) {
             reader.close();
@@ -189,6 +192,15 @@ public final class PdfDocument implements AutoCloseable {
             return Optional.empty();
         }
         return SinglePageImageAnalysis.analyze(sourceParser);
+    }
+
+    /**
+     * Whether the document was read from an encrypted file that opens without a password.
+     * Such a document can be inspected, but not rewritten, stamped, signed or copied from.
+     */
+    public boolean isEncrypted() {
+        ensureOpen();
+        return sourceParser != null && sourceParser.encrypted();
     }
 
     /**
@@ -357,6 +369,9 @@ public final class PdfDocument implements AutoCloseable {
         Objects.requireNonNull(source, "source");
         if (fromPage < 1 || toPage < fromPage || toPage > source.getNumberOfPages()) {
             throw new IllegalArgumentException("Invalid page range");
+        }
+        if (source.isEncrypted()) {
+            throw new IllegalArgumentException("Encrypted PDFs can be inspected but not rewritten");
         }
         for (int pageNumber = fromPage; pageNumber <= toPage; pageNumber++) {
             var imported = source.getPage(pageNumber).importedPage();

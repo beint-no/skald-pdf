@@ -7,8 +7,9 @@ import java.util.Objects;
  * confidential generated files such as payslips. Recipients open the file with
  * the user password in Acrobat or Preview.
  *
- * <p>Encrypted files cannot be parsed or stamped by Skald, and cannot be
- * combined with a signature in the same write. Generate, then encrypt.
+ * <p>Files encrypted with a user password cannot be read back by Skald, no
+ * encrypted file can be stamped, and encryption cannot be combined with a
+ * signature in the same write. Generate, then encrypt.
  */
 public final class PdfEncryption {
     /** All owner-style permissions (print, copy, extract, assemble). */
