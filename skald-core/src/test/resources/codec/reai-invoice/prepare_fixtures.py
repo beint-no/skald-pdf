@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: CC0-1.0
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.15"
 # dependencies = []
 # ///
 """Losslessly transcode the logo of a ReAI-generated fictional invoice using qpdf JSON."""
