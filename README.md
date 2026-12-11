@@ -1,6 +1,5 @@
 # Skald PDF
 
-[Website](https://beint-no.github.io/skald-pdf/) ·
 [Capability matrix](docs/capabilities.md) ·
 [Roadmap](ROADMAP.md) ·
 [Maven Central](https://central.sonatype.com/search?q=no.beint.skaldpdf)
@@ -271,8 +270,7 @@ without a password can be inspected (`PdfDocument.isEncrypted()`, page count) bu
 is never rewritten; input that needs a password and unsupported structural
 features fail closed instead of being partially read.
 
-See the [website](https://beint-no.github.io/skald-pdf/),
-[module layers](docs/modules.md),
+See [module layers](docs/modules.md),
 [capability matrix](docs/capabilities.md), [architecture](docs/architecture.md),
 [standards policy](docs/standards.md), [signing / eIDAS](docs/signing.md),
 [security model](docs/security.md),
@@ -293,12 +291,6 @@ It checks parsing, text extraction, rendering, font embedding, pagination,
 composition, compression, barcode decoding, ReAI-faithful invoice layout, and
 CMS signature verify/tamper. The validation script adds qpdf syntax checks and
 the Arlington PDF 2.0 rules.
-
-Website demos are generated with:
-
-```shell
-./gradlew :skald-layout:writeSiteDemos
-```
 
 ## Contributing and license
 
