@@ -85,13 +85,7 @@ Select individual scenarios with, for example,
 
 Run `./gradlew :skald-core:importPerformanceBenchmark` to measure inspection,
 graph hashing and canonical rewriting of a synthetic 32-page PDF sharing one
-JPEG. See the [November 2026 stream-copy audit](performance-import-2026-11-10.md)
-for before/after allocation results and limitations.
-
-See the [September 2026 audit](performance-audit-2026-09-05.md) for measurements,
-verification, and remaining opportunities, and the
-[final pass](performance-final-pass-2026-09-05.md) for the subsequent numeric
-validation improvement.
+JPEG.
 
 `GenerationHarness` times and sizes the ReAI + typical document corpus. Tests
 write `build/benchmarks/latest.{json,md}` (and `~/Downloads/skald-benchmarks`
