@@ -18,15 +18,6 @@ dependencies {
     testImplementation("com.google.zxing:javase:3.5.4")
 }
 
-tasks.register<JavaExec>("writeSiteDemos") {
-    group = "documentation"
-    description = "Generate website demo PDFs and first-page previews"
-    classpath = sourceSets["test"].runtimeClasspath
-    mainClass.set("org.skaldpdf.SiteDemos")
-    args(rootProject.layout.projectDirectory.dir("site/demos").asFile.absolutePath)
-    dependsOn(tasks.named("testClasses"))
-}
-
 tasks.register<JavaExec>("performanceBenchmark") {
     group = "verification"
     description = "Measure representative generation, parsing, and allocation costs (opt-in)"
