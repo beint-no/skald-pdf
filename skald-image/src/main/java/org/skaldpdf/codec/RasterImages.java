@@ -73,7 +73,7 @@ public final class RasterImages {
     public static ImageData decode(InputStream input) {
         Objects.requireNonNull(input, "input");
         try {
-            return decode(input.readAllBytes());
+            return decode(input.readNBytes(MAXIMUM_ENCODED_BYTES + 1));
         } catch (IOException exception) {
             throw new IllegalArgumentException("Unable to read image", exception);
         }
@@ -125,11 +125,11 @@ public final class RasterImages {
 
     private static ImageData rasterize(ImageData source, int width, int height, boolean jpeg, float quality) {
         var input = toBufferedImage(source);
-        var output = new BufferedImage(width, height,
-            jpeg || source.alpha() == null ? BufferedImage.TYPE_INT_RGB : BufferedImage.TYPE_INT_ARGB);
+        var opaque = jpeg || !input.getColorModel().hasAlpha();
+        var output = new BufferedImage(width, height, opaque ? BufferedImage.TYPE_INT_RGB : BufferedImage.TYPE_INT_ARGB);
         var graphics = output.createGraphics();
         graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-        if (jpeg || source.alpha() == null) {
+        if (opaque) {
             graphics.setColor(Color.WHITE);
             graphics.fillRect(0, 0, width, height);
         }
@@ -185,7 +185,10 @@ public final class RasterImages {
         var height = source.height();
         var alpha = source.alpha();
         var samples = source.samples();
-        var pixels = new int[Math.multiplyExact(width, height)];
+        var type = alpha == null ? BufferedImage.TYPE_INT_RGB : BufferedImage.TYPE_INT_ARGB;
+        var image = new BufferedImage(width, height, type);
+        var dest = argbPixels(image);
+        var pixels = dest != null ? dest : new int[Math.multiplyExact(width, height)];
         var gray = source.components() == 1;
         var sampleOffset = 0;
         for (int index = 0; index < pixels.length; index++) {
@@ -202,12 +205,7 @@ public final class RasterImages {
             var alphaValue = alpha == null ? 255 : alpha[index] & 0xff;
             pixels[index] = alphaValue << 24 | red << 16 | green << 8 | blue;
         }
-        var type = alpha == null ? BufferedImage.TYPE_INT_RGB : BufferedImage.TYPE_INT_ARGB;
-        var image = new BufferedImage(width, height, type);
-        var dest = argbPixels(image, true);
-        if (dest != null) {
-            System.arraycopy(pixels, 0, dest, 0, pixels.length);
-        } else {
+        if (dest == null) {
             image.setRGB(0, 0, width, height, pixels, 0, width);
         }
         return image;
@@ -216,7 +214,7 @@ public final class RasterImages {
     static ImageData fromBufferedImage(BufferedImage image) {
         var width = image.getWidth();
         var height = image.getHeight();
-        var pixels = argbPixels(image, false);
+        var pixels = argbPixels(image);
         var owned = pixels;
         if (owned == null) {
             owned = image.getRGB(0, 0, width, height, null, 0, width);
@@ -235,7 +233,7 @@ public final class RasterImages {
      * Excludes {@code TYPE_INT_ARGB_PRE} (so {@code getRGB} un-premultiplies to straight ARGB)
      * and subimages/strided rasters. Returns {@code null} when a copy via {@code getRGB} is required.
      */
-    static int @Nullable [] argbPixels(BufferedImage image, boolean requireWritable) {
+    static int @Nullable [] argbPixels(BufferedImage image) {
         if (image.getType() != BufferedImage.TYPE_INT_ARGB
             && image.getType() != BufferedImage.TYPE_INT_RGB) {
             return null;
