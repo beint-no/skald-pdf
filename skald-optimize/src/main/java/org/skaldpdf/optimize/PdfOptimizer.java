@@ -10,9 +10,13 @@ import org.skaldpdf.pdf.PdfWriter;
 import org.skaldpdf.pdf.WriterProperties;
 
 import java.io.ByteArrayOutputStream;
+import java.util.ArrayDeque;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 /**
  * Recompresses image XObjects inside a received PDF. Generation-time helpers
@@ -30,6 +34,7 @@ import java.util.Set;
  * the claim is usually unverified, and the rewrite does not keep it valid.
  */
 public final class PdfOptimizer {
+    private static final int MAX_PENDING_IMAGES = 4;
     private static final int MINIMUM_EDGE = 32;
 
     private PdfOptimizer() {
@@ -86,23 +91,7 @@ public final class PdfOptimizer {
                 if (options.removeUnusedGlyphs()) {
                     document.removeImportedUnusedGlyphs();
                 }
-                for (var image : document.importedImages()) {
-                    var target = downsampled(image, options);
-                    var replacement = recompress(target.image(), target.options(), recompressor);
-                    if (replacement == null) {
-                        continue;
-                    }
-                    var resized = replacement.width() != image.width() || replacement.height() != image.height();
-                    if (target.image() != image && resized) {
-                        var mask = target.image().decodeSoftMask().orElse(null);
-                        if (mask != null) {
-                            document.replaceImportedImage(target.image(), replacement,
-                                areaAverage(mask, replacement.width(), replacement.height()));
-                        }
-                    } else if (!resized || !image.requiresOriginalDimensions()) {
-                        document.replaceImportedImage(image, replacement);
-                    }
-                }
+                replaceImages(document, options, recompressor);
             }
         } catch (RuntimeException unsupported) {
             return pdf;
@@ -111,40 +100,74 @@ public final class PdfOptimizer {
         return options.worthReplacing(pdf.length, candidate.length) ? candidate : pdf;
     }
 
-    private static @org.jspecify.annotations.Nullable ImageData recompress(
-        EmbeddedImage image, OptimizeOptions options, ImageRecompressor recompressor
-    ) {
+    private static void replaceImages(PdfDocument document, OptimizeOptions options, ImageRecompressor recompressor) {
+        var pending = new ArrayDeque<PendingImage>();
+        for (var image : document.importedImages()) {
+            var target = downsampled(image, options);
+            if (!eligible(target.image(), target.options(), recompressor)) continue;
+            CompletableFuture<Optional<ImageData>> result;
+            try {
+                result = recompressor.recompressAsync(target.image(), target.options());
+            } catch (RuntimeException unsupported) {
+                continue;
+            }
+            pending.addLast(new PendingImage(image, target, result));
+            if (pending.size() == MAX_PENDING_IMAGES || pending.getFirst().result().isDone()) {
+                pending.removeFirst().apply(document, recompressor);
+            }
+        }
+        while (!pending.isEmpty()) pending.removeFirst().apply(document, recompressor);
+    }
+
+    private record PendingImage(EmbeddedImage original, Target target, CompletableFuture<Optional<ImageData>> result) {
+        void apply(PdfDocument document, ImageRecompressor recompressor) {
+            ImageData data;
+            try {
+                data = result.join().orElse(null);
+            } catch (CancellationException cancelled) {
+                return;
+            } catch (CompletionException failure) {
+                if (failure.getCause() instanceof Error error) throw error;
+                return;
+            }
+            if (data == null) return;
+            var image = target.image();
+            var options = target.options();
+            if (data.encoding() != recompressor.encoding() || data.alpha() != null
+                || data.components() != 1 && data.components() != 3
+                || image.requiresOriginalDimensions()
+                    && (data.width() != image.width() || data.height() != image.height())
+            ) {
+                return;
+            }
+            if (data.jpeg()) data = OptimizedJpeg.mark(data, options,
+                image.jpeg() ? options.jpegQuality() : options.losslessQuality());
+            if (!options.worthReplacing(image.encodedLength(), data.samples().length)) {
+                return;
+            }
+            var resized = data.width() != image.width() || data.height() != image.height();
+            if (image != original && resized) {
+                var mask = image.decodeSoftMask().orElse(null);
+                if (mask != null) {
+                    document.replaceImportedImage(image, data, areaAverage(mask, data.width(), data.height()));
+                }
+            } else if (!resized || !original.requiresOriginalDimensions()) {
+                document.replaceImportedImage(original, data);
+            }
+        }
+    }
+
+    private static boolean eligible(EmbeddedImage image, OptimizeOptions options, ImageRecompressor recompressor) {
         var pixels = (long) image.width() * image.height();
         if (image.jpegXl() || !image.safeToRecompress() || pixels <= 0 || pixels > options.maximumImagePixels()
             || image.jpeg() && !options.recompressJpeg()
             || !image.jpeg() && (!options.convertLosslessRaster()
                 || image.encodedLength() < options.minimumLosslessBytes())) {
-            return null;
+            return false;
         }
-        if (recompressor.encoding() == org.skaldpdf.image.ImageEncoding.JPEG
-            && image.jpeg() && OptimizedJpeg.alreadySatisfies(
-            image.encodedBytes(), options, image.width(), image.height(), image.requiresOriginalDimensions())) {
-            return null;
-        }
-        ImageData data;
-        try {
-            data = recompressor.recompress(image, options).orElse(null);
-        } catch (RuntimeException unsupported) {
-            return null;
-        }
-        if (data == null || data.encoding() != recompressor.encoding() || data.alpha() != null
-            || data.components() != 1 && data.components() != 3
-            || image.requiresOriginalDimensions()
-                && (data.width() != image.width() || data.height() != image.height())
-        ) {
-            return null;
-        }
-        if (data.jpeg()) data = OptimizedJpeg.mark(data, options,
-            image.jpeg() ? options.jpegQuality() : options.losslessQuality());
-        if (!options.worthReplacing(image.encodedLength(), data.samples().length)) {
-            return null;
-        }
-        return data;
+        return !image.jpeg() || recompressor.encoding() != org.skaldpdf.image.ImageEncoding.JPEG
+            || !OptimizedJpeg.alreadySatisfies(image.encodedBytes(), options,
+                image.width(), image.height(), image.requiresOriginalDimensions());
     }
 
     /**
