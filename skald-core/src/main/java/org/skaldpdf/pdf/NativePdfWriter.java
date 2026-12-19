@@ -214,10 +214,19 @@ final class NativePdfWriter {
             }
         }
 
+        int saveGraphicsState = -1;
         for (int index = 0; index < pages.size(); index++) {
             var page = pages.get(index);
             var imported = page.importedPage();
             var content = page.content();
+            // A Contents array is a single graphics program (ISO 32000-2, 7.7.3.3).
+            // Isolate the original streams together so their final CTM or clip cannot affect overlays.
+            if (imported != null && !content.isBlank() && imported.dictionary().get("Contents") != null) {
+                if (saveGraphicsState < 0) {
+                    saveGraphicsState = objects.add(stream("", ascii("q\n"), false));
+                }
+                content = "\nQ\n" + content;
+            }
             var contentObject = imported != null && content.isBlank()
                 ? -1
                 : objects.add(stream("", ascii(content), true));
@@ -244,7 +253,7 @@ final class NativePdfWriter {
                 pageBody = ascii(body.append(" >>").toString());
             } else {
                 var replacements = replacementImages(document, index + 1, objects, sharedImages);
-                pageBody = importedPage(imported, page, pagesObject, contentObject, fontObjects,
+                pageBody = importedPage(imported, page, pagesObject, saveGraphicsState, contentObject, fontObjects,
                     imageObjects, opacityObjects, shadingObjects, linkObjects,
                     importers.get(imported.source()), replacements);
             }
@@ -291,7 +300,7 @@ final class NativePdfWriter {
     }
 
     private static byte[] importedPage(ImportedPage imported, PdfPage page, int pagesObject,
-                                       int overlayContentObject, Map<PdfFont, Integer> fonts,
+                                       int saveGraphicsState, int overlayContentObject, Map<PdfFont, Integer> fonts,
                                        Map<String, Integer> images, Map<String, Integer> opacities,
                                        Map<String, Integer> shadings, List<Integer> links,
                                        ImportContext importer, Map<String, Integer> imageReplacements) {
@@ -320,13 +329,14 @@ final class NativePdfWriter {
             if (rawContents != null) {
                 result.append(" /Contents ").append(importer.direct(rawContents));
             }
-        } else if (contents instanceof CosArray array) {
-            result.append(" /Contents [");
-            array.values().forEach(value -> result.append(importer.direct(value)).append(' '));
-            result.append(overlayContentObject).append(" 0 R]");
         } else if (rawContents != null) {
-            result.append(" /Contents [").append(importer.direct(rawContents)).append(' ')
-                .append(overlayContentObject).append(" 0 R]");
+            result.append(" /Contents [").append(saveGraphicsState).append(" 0 R ");
+            if (contents instanceof CosArray array) {
+                array.values().forEach(value -> result.append(importer.direct(value)).append(' '));
+            } else {
+                result.append(importer.direct(rawContents)).append(' ');
+            }
+            result.append(overlayContentObject).append(" 0 R]");
         } else {
             result.append(" /Contents ").append(overlayContentObject).append(" 0 R");
         }
