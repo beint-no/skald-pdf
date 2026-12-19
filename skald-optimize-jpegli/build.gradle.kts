@@ -1,4 +1,4 @@
-val glimtVersion = "0.10.1"
+val glimtVersion = "0.10.2"
 
 dependencies {
     api(project(":skald-optimize"))
