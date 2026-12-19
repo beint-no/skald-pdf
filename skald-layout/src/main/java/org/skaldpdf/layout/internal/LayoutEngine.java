@@ -18,7 +18,6 @@ import org.skaldpdf.layout.element.LineSeparator;
 import org.skaldpdf.layout.element.ListBlock;
 import org.skaldpdf.layout.element.Paragraph;
 import org.skaldpdf.layout.element.Table;
-import org.skaldpdf.layout.element.Text;
 import org.skaldpdf.layout.properties.HorizontalAlignment;
 import org.skaldpdf.layout.properties.OverflowWrap;
 import org.skaldpdf.layout.properties.TextAlignment;
@@ -174,11 +173,14 @@ public final class LayoutEngine {
     private void paintWatermark(PdfPage target, String watermark) {
         var previous = page;
         page = target;
-        var box = target.getPageSize();
-        PdfDrawing.text(document, target, watermark, defaultText.font(), 54f, ColorConstants.MUTED,
-            0, box.getHeight() / 2f, box.getWidth(), TextAlignment.CENTER,
-            (float) Math.toRadians(32), 0.18f);
-        page = previous;
+        try {
+            var box = target.getPageSize();
+            PdfDrawing.text(document, target, watermark, defaultText.font(), 54f, ColorConstants.MUTED,
+                0, box.getHeight() / 2f, box.getWidth(), TextAlignment.CENTER,
+                (float) Math.toRadians(32), 0.18f);
+        } finally {
+            page = previous;
+        }
     }
 
     public static void renderOverlay(PdfDocument document, PdfPage page, Rectangle bounds, LayoutElement element,
@@ -429,10 +431,10 @@ public final class LayoutEngine {
         var tableX = alignedX(x + style.marginLeft(), availableWidth - style.marginLeft() - style.marginRight(),
             tableWidth, style.horizontalAlignment(HorizontalAlignment.LEFT));
         var context = resolveTextContext(style, inherited);
-        var columnWidths = resolvedColumnWidths(table, tableWidth, context);
         var headerRows = rows(table.headerCells(), table.numberOfColumns());
         var bodyRows = rows(table.cells(), table.numberOfColumns());
         var footerRows = rows(table.footerCells(), table.numberOfColumns());
+        var columnWidths = resolvedColumnWidths(table, tableWidth, context, headerRows, bodyRows, footerRows);
         var headerHeights = rowHeights(headerRows, columnWidths, context);
         var bodyHeights = rowHeights(bodyRows, columnWidths, context);
         var footerHeights = rowHeights(footerRows, columnWidths, context);
@@ -794,11 +796,14 @@ public final class LayoutEngine {
             case Table table -> {
                 var tableWidth = resolveWidth(style.width(), width, width);
                 var context = resolveTextContext(style, inherited);
-                var columns = resolvedColumnWidths(table, tableWidth, context);
+                var headerRows = rows(table.headerCells(), table.numberOfColumns());
+                var bodyRows = rows(table.cells(), table.numberOfColumns());
+                var footerRows = rows(table.footerCells(), table.numberOfColumns());
+                var columns = resolvedColumnWidths(table, tableWidth, context, headerRows, bodyRows, footerRows);
                 yield style.marginTop()
-                    + sum(rowHeights(rows(table.headerCells(), table.numberOfColumns()), columns, context))
-                    + sum(rowHeights(rows(table.cells(), table.numberOfColumns()), columns, context))
-                    + sum(rowHeights(rows(table.footerCells(), table.numberOfColumns()), columns, context))
+                    + sum(rowHeights(headerRows, columns, context))
+                    + sum(rowHeights(bodyRows, columns, context))
+                    + sum(rowHeights(footerRows, columns, context))
                     + style.marginBottom();
             }
             case AreaBreak ignored -> 0f;
@@ -1053,70 +1058,73 @@ public final class LayoutEngine {
                                    float opacity) {
         var previousPage = page;
         page = targetPage;
-        switch (element) {
-            case AreaBreak ignored -> newPage();
-            case Paragraph paragraph -> {
-                var style = paragraph.style();
-                var context = resolveTextContext(style, defaultText);
-                var contentWidth = Math.max(1f, width - style.paddingLeft() - style.paddingRight());
-                var layout = layoutParagraph(paragraph, contentWidth, context);
-                var height = Math.max(floatOr(style.height(), 0), layout.height() + style.paddingTop() + style.paddingBottom());
-                drawBlockDecoration(style, x, y, width, height, opacity);
-                renderLines(layout, x + style.paddingLeft(), y + height - style.paddingTop(), contentWidth,
-                    context.textAlignment(), opacity, context.underline(), context.strikethrough());
-                annotate(style, x, y, width, height);
-            }
-            case Div div -> {
-                var style = div.style();
-                var height = Math.max(floatOr(style.height(), 0), estimate(div, width, defaultText));
-                drawBlockDecoration(style, x, y, width, height, opacity);
-                var previousBreaks = allowPageBreaks;
-                var savedTop = cursorTop;
-                allowPageBreaks = false;
-                try {
-                    cursorTop = y + height - style.paddingTop();
+        try {
+            switch (element) {
+                case AreaBreak ignored -> newPage();
+                case Paragraph paragraph -> {
+                    var style = paragraph.style();
                     var context = resolveTextContext(style, defaultText);
-                    var childX = x + style.paddingLeft();
-                    var childWidth = Math.max(1f, width - style.paddingLeft() - style.paddingRight());
-                    for (var child : div.children()) {
-                        renderFlow(child, context, childX, childWidth);
+                    var contentWidth = Math.max(1f, width - style.paddingLeft() - style.paddingRight());
+                    var layout = layoutParagraph(paragraph, contentWidth, context);
+                    var height = Math.max(floatOr(style.height(), 0), layout.height() + style.paddingTop() + style.paddingBottom());
+                    drawBlockDecoration(style, x, y, width, height, opacity);
+                    renderLines(layout, x + style.paddingLeft(), y + height - style.paddingTop(), contentWidth,
+                        context.textAlignment(), opacity, context.underline(), context.strikethrough());
+                    annotate(style, x, y, width, height);
+                }
+                case Div div -> {
+                    var style = div.style();
+                    var height = Math.max(floatOr(style.height(), 0), estimate(div, width, defaultText));
+                    drawBlockDecoration(style, x, y, width, height, opacity);
+                    var previousBreaks = allowPageBreaks;
+                    var savedTop = cursorTop;
+                    allowPageBreaks = false;
+                    try {
+                        cursorTop = y + height - style.paddingTop();
+                        var context = resolveTextContext(style, defaultText);
+                        var childX = x + style.paddingLeft();
+                        var childWidth = Math.max(1f, width - style.paddingLeft() - style.paddingRight());
+                        for (var child : div.children()) {
+                            renderFlow(child, context, childX, childWidth);
+                        }
+                    } finally {
+                        cursorTop = savedTop;
+                        allowPageBreaks = previousBreaks;
                     }
-                } finally {
-                    cursorTop = savedTop;
-                    allowPageBreaks = previousBreaks;
                 }
-            }
-            case Image image -> PdfDrawing.image(document, targetPage, image.source(), x, y,
-                image.getImageScaledWidth(), image.getImageScaledHeight());
-            case LineSeparator separator -> PdfDrawing.line(document, targetPage, separator.line().color(),
-                separator.line().lineWidth(), x, y, x + width, y);
-            case ListBlock list -> {
-                var previousBreaks = allowPageBreaks;
-                var savedTop = cursorTop;
-                allowPageBreaks = false;
-                try {
-                    cursorTop = y + estimate(list, width, defaultText);
-                    renderFlowList(list, defaultText, x, width);
-                } finally {
-                    cursorTop = savedTop;
-                    allowPageBreaks = previousBreaks;
+                case Image image -> PdfDrawing.image(document, targetPage, image.source(), x, y,
+                    image.getImageScaledWidth(), image.getImageScaledHeight());
+                case LineSeparator separator -> PdfDrawing.line(document, targetPage, separator.line().color(),
+                    separator.line().lineWidth(), x, y, x + width, y);
+                case ListBlock list -> {
+                    var previousBreaks = allowPageBreaks;
+                    var savedTop = cursorTop;
+                    allowPageBreaks = false;
+                    try {
+                        cursorTop = y + estimate(list, width, defaultText);
+                        renderFlowList(list, defaultText, x, width);
+                    } finally {
+                        cursorTop = savedTop;
+                        allowPageBreaks = previousBreaks;
+                    }
                 }
-            }
-            case Table table -> {
-                var previousBreaks = allowPageBreaks;
-                var savedTop = cursorTop;
-                allowPageBreaks = false;
-                try {
-                    cursorTop = y + estimate(table, width, defaultText);
-                    renderFlowTable(table, defaultText, x, width);
-                } finally {
-                    cursorTop = savedTop;
-                    allowPageBreaks = previousBreaks;
+                case Table table -> {
+                    var previousBreaks = allowPageBreaks;
+                    var savedTop = cursorTop;
+                    allowPageBreaks = false;
+                    try {
+                        cursorTop = y + estimate(table, width, defaultText);
+                        renderFlowTable(table, defaultText, x, width);
+                    } finally {
+                        cursorTop = savedTop;
+                        allowPageBreaks = previousBreaks;
+                    }
                 }
+                default -> throw new IllegalArgumentException("Unsupported fixed element: " + element.getClass().getName());
             }
-            default -> throw new IllegalArgumentException("Unsupported fixed element: " + element.getClass().getName());
+        } finally {
+            page = previousPage;
         }
-        page = previousPage;
     }
 
     private void drawBlockDecoration(Style style, float x, float y, float width, float height, float opacity) {
@@ -1228,9 +1236,10 @@ public final class LayoutEngine {
         return false;
     }
 
-    private float[] resolvedColumnWidths(Table table, float tableWidth, TextContext inherited) {
+    private float[] resolvedColumnWidths(Table table, float tableWidth, TextContext inherited,
+                                         List<Row> headerRows, List<Row> bodyRows, List<Row> footerRows) {
         var preferred = preferredColumnWidths(table, tableWidth);
-        var mins = columnMinContentWidths(table, inherited);
+        var mins = columnMinContentWidths(table.numberOfColumns(), headerRows, bodyRows, footerRows, inherited);
         return honorMinContent(preferred, mins, tableWidth);
     }
 
@@ -1262,19 +1271,17 @@ public final class LayoutEngine {
         return result;
     }
 
-    private float[] columnMinContentWidths(Table table, TextContext inherited) {
-        var mins = new float[table.numberOfColumns()];
-        addColumnMins(mins, table.headerCells(), inherited);
-        addColumnMins(mins, table.cells(), inherited);
-        addColumnMins(mins, table.footerCells(), inherited);
+    private float[] columnMinContentWidths(int numberOfColumns, List<Row> headerRows, List<Row> bodyRows,
+                                           List<Row> footerRows, TextContext inherited) {
+        var mins = new float[numberOfColumns];
+        addColumnMins(mins, headerRows, inherited);
+        addColumnMins(mins, bodyRows, inherited);
+        addColumnMins(mins, footerRows, inherited);
         return mins;
     }
 
-    private void addColumnMins(float[] mins, List<Cell> cells, TextContext inherited) {
-        if (cells.isEmpty()) {
-            return;
-        }
-        for (var row : rows(cells, mins.length)) {
+    private void addColumnMins(float[] mins, List<Row> rows, TextContext inherited) {
+        for (var row : rows) {
             for (var placed : row.cells()) {
                 if (placed.cell().columnSpan() != 1) {
                     continue;
@@ -1414,11 +1421,13 @@ public final class LayoutEngine {
         var savedTop = cursorTop;
         allowPageBreaks = false;
         cursorTop = top;
-        renderFlow(element, inherited, x, width);
-        var bottom = cursorTop;
-        cursorTop = savedTop;
-        allowPageBreaks = previousBreaks;
-        return bottom;
+        try {
+            renderFlow(element, inherited, x, width);
+            return cursorTop;
+        } finally {
+            cursorTop = savedTop;
+            allowPageBreaks = previousBreaks;
+        }
     }
 
     private static float[] fittedImageSize(Image image, float availableWidth) {

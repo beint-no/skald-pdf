@@ -6,7 +6,6 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -68,19 +67,16 @@ final class TrueTypeSubsetter {
         Arrays.stream(subsetLoca).forEach(longLoca::putInt);
         replacementTables.put("loca", longLoca.array());
         replacementTables.put("post", format3Post());
-        var head = replacementTables.get("head").clone();
+        var head = replacementTables.get("head");
         ByteBuffer.wrap(head).order(ByteOrder.BIG_ENDIAN).putShort(50, (short) 1).putInt(8, 0);
-        replacementTables.put("head", head);
         var maxp = replacementTables.get("maxp");
         if (maxp != null && maxp.length >= 32) {
-            var updatedMaxp = maxp.clone();
-            var maxpBuffer = ByteBuffer.wrap(updatedMaxp).order(ByteOrder.BIG_ENDIAN);
+            var maxpBuffer = ByteBuffer.wrap(maxp).order(ByteOrder.BIG_ENDIAN);
             if (maxpBuffer.getInt(0) == 0x0001_0000) {
                 maxpBuffer.putShort(14, (short) 1);
-                for (var field : new int[] {16, 18, 20, 22, 24, 26}) {
+                for (int field = 16; field <= 26; field += 2) {
                     maxpBuffer.putShort(field, (short) 0);
                 }
-                replacementTables.put("maxp", updatedMaxp);
             }
         }
         return assemble(replacementTables);
@@ -150,34 +146,30 @@ final class TrueTypeSubsetter {
     }
 
     private static int pointDataEnd(byte[] glyph, int start, int points) {
-        var flags = new int[points];
         var position = start;
+        var coordinateBytes = 0L;
         for (int point = 0; point < points;) {
             if (position >= glyph.length) {
                 return -1;
             }
             var flag = glyph[position++] & 0xff;
-            var repeat = 0;
+            var count = 1;
             if ((flag & 0x08) != 0) {
                 if (position >= glyph.length) {
                     return -1;
                 }
-                repeat = glyph[position++] & 0xff;
+                count += glyph[position++] & 0xff;
             }
-            for (int copy = 0; copy <= repeat; copy++) {
-                if (point >= points) {
-                    return -1;
-                }
-                flags[point++] = flag;
+            if (point + count > points) {
+                return -1;
             }
+            var xBytes = (flag & 0x02) != 0 ? 1 : (flag & 0x10) != 0 ? 0 : 2;
+            var yBytes = (flag & 0x04) != 0 ? 1 : (flag & 0x20) != 0 ? 0 : 2;
+            coordinateBytes += (long) count * (xBytes + yBytes);
+            point += count;
         }
-        for (var flag : flags) {
-            position += (flag & 0x02) != 0 ? 1 : (flag & 0x10) != 0 ? 0 : 2;
-        }
-        for (var flag : flags) {
-            position += (flag & 0x04) != 0 ? 1 : (flag & 0x20) != 0 ? 0 : 2;
-        }
-        return position <= glyph.length ? position : -1;
+        var end = position + coordinateBytes;
+        return end <= glyph.length ? (int) end : -1;
     }
 
     private static int u16(byte[] data, int offset) {
@@ -210,6 +202,8 @@ final class TrueTypeSubsetter {
             TrueTypeFont.require(glyph >= 0 && glyph < glyphCount, "Glyph index is outside the font");
             result.add(glyph);
         });
+        var glyf = requiredTable("glyf");
+        var buffer = TrueTypeFont.buffer(source);
         var queue = new ArrayList<>(result);
         for (int cursor = 0; cursor < queue.size(); cursor++) {
             var glyph = queue.get(cursor);
@@ -218,9 +212,7 @@ final class TrueTypeSubsetter {
             if (end - start < 10) {
                 continue;
             }
-            var glyf = requiredTable("glyf");
             var offset = glyf.offset() + start;
-            var buffer = TrueTypeFont.buffer(source);
             if (buffer.getShort(offset) >= 0) {
                 continue;
             }
@@ -300,11 +292,21 @@ final class TrueTypeSubsetter {
     }
 
     private static long checksum(byte[] bytes) {
-        var padded = Arrays.copyOf(bytes, aligned(bytes.length));
-        var buffer = ByteBuffer.wrap(padded).order(ByteOrder.BIG_ENDIAN);
         long result = 0;
-        while (buffer.remaining() >= 4) {
-            result = (result + Integer.toUnsignedLong(buffer.getInt())) & 0xffff_ffffL;
+        var limit = bytes.length & ~3;
+        for (int index = 0; index < limit; index += 4) {
+            long word = ((long) (bytes[index] & 0xff) << 24)
+                | ((long) (bytes[index + 1] & 0xff) << 16)
+                | ((long) (bytes[index + 2] & 0xff) << 8)
+                | (bytes[index + 3] & 0xffL);
+            result = (result + word) & 0xffff_ffffL;
+        }
+        if (limit < bytes.length) {
+            long word = 0;
+            for (int part = 0; part < 4; part++) {
+                word = (word << 8) | (limit + part < bytes.length ? (bytes[limit + part] & 0xffL) : 0L);
+            }
+            result = (result + word) & 0xffff_ffffL;
         }
         return result;
     }

@@ -185,8 +185,9 @@ public final class ProductSticker {
             return;
         }
         var run = font.glyphRun(text);
+        var glyphs = run.glyphs();
         var fontName = page.registerFont(font, run);
-        var operators = new StringBuilder(80 + run.glyphs().length * 4)
+        var operators = new StringBuilder(80 + glyphs.length * 4)
             .append("0 0 0 rg\nBT\n/").append(fontName).append(' ');
         PdfNumbers.append(operators, fontSize);
         operators.append(" Tf\n1 0 0 1 ");
@@ -194,7 +195,7 @@ public final class ProductSticker {
         operators.append(' ');
         PdfNumbers.append(operators, baseline);
         operators.append(" Tm\n<");
-        for (var glyph : run.glyphs()) {
+        for (var glyph : glyphs) {
             PdfNumbers.appendHex4(operators, glyph);
         }
         page.append(operators.append("> Tj\nET\n").toString());

@@ -59,7 +59,7 @@ public final class UpcABarcode implements ImageSource {
 
     private static String normalize(String value) {
         Objects.requireNonNull(value, "value");
-        if (!value.matches("\\d{11,12}")) {
+        if ((value.length() != 11 && value.length() != 12) || !Ean13Barcode.isAsciiDigits(value)) {
             throw new IllegalArgumentException("UPC-A requires 11 payload digits or 12 digits with a check digit");
         }
         return "0" + value;

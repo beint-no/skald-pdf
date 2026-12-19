@@ -117,19 +117,40 @@ public final class JpegliImageRecompressor implements ImageRecompressor {
         var limits = limits(Math.min(Integer.MAX_VALUE, options.maximumImagePixels()));
         try (var arena = Arena.ofConfined()) {
             var pixels = arena.allocate(rgbaBytes, 1);
+            var chunkPixels = (int) Math.min(pixelCount, 16_384L);
+            var chunk = new byte[chunkPixels * 4];
             var sourceIndex = 0;
-            for (long targetOffset = 0; targetOffset < rgbaBytes; targetOffset += 4) {
-                if (components == 1) {
-                    var gray = samples[sourceIndex++];
-                    pixels.set(ValueLayout.JAVA_BYTE, targetOffset, gray);
-                    pixels.set(ValueLayout.JAVA_BYTE, targetOffset + 1, gray);
-                    pixels.set(ValueLayout.JAVA_BYTE, targetOffset + 2, gray);
-                } else {
-                    pixels.set(ValueLayout.JAVA_BYTE, targetOffset, samples[sourceIndex++]);
-                    pixels.set(ValueLayout.JAVA_BYTE, targetOffset + 1, samples[sourceIndex++]);
-                    pixels.set(ValueLayout.JAVA_BYTE, targetOffset + 2, samples[sourceIndex++]);
+            var remainingPixels = pixelCount;
+            var targetOffset = 0L;
+            if (components == 1) {
+                while (remainingPixels > 0) {
+                    var batch = (int) Math.min(remainingPixels, chunkPixels);
+                    var chunkIndex = 0;
+                    for (int index = 0; index < batch; index++) {
+                        var gray = samples[sourceIndex++];
+                        chunk[chunkIndex++] = gray;
+                        chunk[chunkIndex++] = gray;
+                        chunk[chunkIndex++] = gray;
+                        chunk[chunkIndex++] = (byte) 0xff;
+                    }
+                    MemorySegment.copy(chunk, 0, pixels, ValueLayout.JAVA_BYTE, targetOffset, chunkIndex);
+                    targetOffset += chunkIndex;
+                    remainingPixels -= batch;
                 }
-                pixels.set(ValueLayout.JAVA_BYTE, targetOffset + 3, (byte) 0xff);
+            } else {
+                while (remainingPixels > 0) {
+                    var batch = (int) Math.min(remainingPixels, chunkPixels);
+                    var chunkIndex = 0;
+                    for (int index = 0; index < batch; index++) {
+                        chunk[chunkIndex++] = samples[sourceIndex++];
+                        chunk[chunkIndex++] = samples[sourceIndex++];
+                        chunk[chunkIndex++] = samples[sourceIndex++];
+                        chunk[chunkIndex++] = (byte) 0xff;
+                    }
+                    MemorySegment.copy(chunk, 0, pixels, ValueLayout.JAVA_BYTE, targetOffset, chunkIndex);
+                    targetOffset += chunkIndex;
+                    remainingPixels -= batch;
+                }
             }
             var image = new PixelImage(source.width(), source.height(), 8, 1, 1,
                 1, 13, false, Math.multiplyExact(source.width(), 4L), pixels, MemorySegment.NULL);

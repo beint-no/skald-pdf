@@ -10,6 +10,7 @@ import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Objects;
 
 /** Minimal self-signed X.509 v3 writer for development keys and tests. */
@@ -33,7 +34,7 @@ public final class X509SelfSigned {
             throw new IllegalArgumentException("Certificate notAfter must be after notBefore");
         }
         try {
-            var name = name(country.toUpperCase(), organization, commonName);
+            var name = name(country.toUpperCase(Locale.ROOT), organization, commonName);
             var serial = new BigInteger(64, new SecureRandom()).abs();
             if (serial.equals(BigInteger.ZERO)) {
                 serial = BigInteger.ONE;

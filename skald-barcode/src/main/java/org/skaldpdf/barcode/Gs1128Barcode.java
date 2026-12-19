@@ -42,16 +42,26 @@ public final class Gs1128Barcode implements ImageSource {
         this.fontSize = positive(fontSize, "fontSize");
     }
 
+    private Gs1128Barcode(String elementString, String hri, byte[] modules,
+                          float moduleWidth, float barHeight, float fontSize) {
+        this.elementString = elementString;
+        this.hri = hri;
+        this.modules = modules;
+        this.moduleWidth = positive(moduleWidth, "moduleWidth");
+        this.barHeight = positive(barHeight, "barHeight");
+        this.fontSize = positive(fontSize, "fontSize");
+    }
+
     public Gs1128Barcode withModuleWidth(float value) {
-        return new Gs1128Barcode(elementString, value, barHeight, fontSize);
+        return new Gs1128Barcode(elementString, hri, modules, value, barHeight, fontSize);
     }
 
     public Gs1128Barcode withBarHeight(float value) {
-        return new Gs1128Barcode(elementString, moduleWidth, value, fontSize);
+        return new Gs1128Barcode(elementString, hri, modules, moduleWidth, value, fontSize);
     }
 
     public Gs1128Barcode withFontSize(float value) {
-        return new Gs1128Barcode(elementString, moduleWidth, barHeight, value);
+        return new Gs1128Barcode(elementString, hri, modules, moduleWidth, barHeight, value);
     }
 
     public String value() {
@@ -95,10 +105,14 @@ public final class Gs1128Barcode implements ImageSource {
             if (black && runStart < 0) {
                 runStart = index;
             } else if (!black && runStart >= 0) {
-                operators.append(PdfNumbers.format(barsX + runStart * scaledModuleWidth)).append(' ')
-                    .append(PdfNumbers.format(barBottom)).append(' ')
-                    .append(PdfNumbers.format((index - runStart) * scaledModuleWidth)).append(' ')
-                    .append(PdfNumbers.format(barHeight * scaleY)).append(" re\n");
+                PdfNumbers.append(operators, barsX + runStart * scaledModuleWidth);
+                operators.append(' ');
+                PdfNumbers.append(operators, barBottom);
+                operators.append(' ');
+                PdfNumbers.append(operators, (index - runStart) * scaledModuleWidth);
+                operators.append(' ');
+                PdfNumbers.append(operators, barHeight * scaleY);
+                operators.append(" re\n");
                 runStart = -1;
             }
         }
@@ -109,14 +123,18 @@ public final class Gs1128Barcode implements ImageSource {
     private void drawLabel(PdfPage page, float x, float baseline, float width, float scaledFontSize) {
         var font = SkaldSans.regular();
         var run = font.glyphRun(hri);
+        var glyphs = run.glyphs();
         var textWidth = run.advance() * scaledFontSize / 1_000f;
         var fontName = page.registerFont(font, run);
-        var operators = new StringBuilder(96 + run.glyphs().length * 4)
-            .append("q\n0 0 0 rg\nBT\n/").append(fontName).append(' ')
-            .append(PdfNumbers.format(scaledFontSize)).append(" Tf\n1 0 0 1 ")
-            .append(PdfNumbers.format(x + Math.max(0f, (width - textWidth) / 2f))).append(' ')
-            .append(PdfNumbers.format(baseline)).append(" Tm\n<");
-        for (var glyph : run.glyphs()) {
+        var operators = new StringBuilder(96 + glyphs.length * 4)
+            .append("q\n0 0 0 rg\nBT\n/").append(fontName).append(' ');
+        PdfNumbers.append(operators, scaledFontSize);
+        operators.append(" Tf\n1 0 0 1 ");
+        PdfNumbers.append(operators, x + Math.max(0f, (width - textWidth) / 2f));
+        operators.append(' ');
+        PdfNumbers.append(operators, baseline);
+        operators.append(" Tm\n<");
+        for (var glyph : glyphs) {
             PdfNumbers.appendHex4(operators, glyph);
         }
         page.append(operators.append("> Tj\nET\nQ\n").toString());

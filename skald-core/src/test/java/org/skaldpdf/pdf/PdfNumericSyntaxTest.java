@@ -44,6 +44,18 @@ class PdfNumericSyntaxTest {
         assertFalse(PdfNumbers.isNumber(digits + "e1"));
     }
 
+    @Test
+    void formatsFractionalValuesWithoutTrailingZeros() {
+        assertEquals("0", PdfNumbers.format(0f));
+        assertEquals("0", PdfNumbers.format(-0f));
+        assertEquals("0", PdfNumbers.format(0.000001f));
+        assertEquals("0.00001", PdfNumbers.format(0.00001f));
+        assertEquals("0.5", PdfNumbers.format(0.5f));
+        assertEquals("12.025", PdfNumbers.format(12.025f));
+        assertEquals("-3.99999", PdfNumbers.format(-3.99999f));
+        assertEquals("42", PdfNumbers.format(42.0f));
+    }
+
     private static void checkCombinations(char[] token, int index) {
         if (index == token.length) {
             assertEquivalent(new String(token));

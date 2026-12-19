@@ -333,64 +333,61 @@ final class TrueTypePrograms {
 
     /** End of the flags and coordinates of a simple glyph, so stale padding is not carried over. */
     private static int pointDataEnd(byte[] glyph, int start, int points) {
-        var flags = new int[points];
         var position = start;
+        var coordinateBytes = 0L;
         for (int point = 0; point < points; ) {
             require(position < glyph.length);
             var flag = glyph[position++] & 0xff;
-            var repeat = 0;
+            var count = 1;
             if ((flag & 0x08) != 0) {
                 require(position < glyph.length);
-                repeat = glyph[position++] & 0xff;
+                count += glyph[position++] & 0xff;
             }
-            for (int copy = 0; copy <= repeat; copy++) {
-                require(point < points);
-                flags[point++] = flag;
-            }
+            require(point + count <= points);
+            var xBytes = (flag & 0x02) != 0 ? 1 : (flag & 0x10) != 0 ? 0 : 2;
+            var yBytes = (flag & 0x04) != 0 ? 1 : (flag & 0x20) != 0 ? 0 : 2;
+            coordinateBytes += (long) count * (xBytes + yBytes);
+            point += count;
         }
-        for (var flag : flags) {
-            position += (flag & 0x02) != 0 ? 1 : (flag & 0x10) != 0 ? 0 : 2;
-        }
-        for (var flag : flags) {
-            position += (flag & 0x04) != 0 ? 1 : (flag & 0x20) != 0 ? 0 : 2;
-        }
-        require(position <= glyph.length);
-        return position;
+        var end = position + coordinateBytes;
+        require(end <= glyph.length);
+        return (int) end;
     }
 
     private static byte[] write(long version, TreeMap<String, byte[]> tables) {
         var count = tables.size();
         var power = Integer.highestOneBit(count);
-        var output = new ByteArrayOutputStream();
-        var header = new byte[12 + 16 * count];
-        put32(header, 0, version);
-        put16(header, 4, count);
-        put16(header, 6, power * 16);
-        put16(header, 8, Integer.numberOfTrailingZeros(power));
-        put16(header, 10, count * 16 - power * 16);
-        var offset = (long) header.length;
+        var headerLength = 12 + 16 * count;
+        var totalSize = headerLength;
+        for (var data : tables.values()) {
+            totalSize = Math.addExact(totalSize, (data.length + 3) & ~3);
+        }
+        var result = new byte[totalSize];
+        put32(result, 0, version);
+        put16(result, 4, count);
+        put16(result, 6, power * 16);
+        put16(result, 8, Integer.numberOfTrailingZeros(power));
+        put16(result, 10, count * 16 - power * 16);
+        var offset = headerLength;
         var index = 0;
-        var body = new ByteArrayOutputStream();
-        var headOffset = -1L;
+        var headOffset = -1;
         for (var entry : tables.entrySet()) {
+            var tag = entry.getKey();
             var data = entry.getValue();
             var record = 12 + 16 * index++;
-            System.arraycopy(entry.getKey().getBytes(StandardCharsets.ISO_8859_1), 0, header, record, 4);
-            put32(header, record + 4, checksum(data));
-            put32(header, record + 8, offset);
-            put32(header, record + 12, data.length);
-            if (entry.getKey().equals("head")) {
+            for (int charIndex = 0; charIndex < 4; charIndex++) {
+                result[record + charIndex] = (byte) tag.charAt(charIndex);
+            }
+            put32(result, record + 4, checksum(data));
+            put32(result, record + 8, offset);
+            put32(result, record + 12, data.length);
+            if (tag.equals("head")) {
                 headOffset = offset;
             }
-            body.writeBytes(data);
-            var padding = (4 - data.length % 4) % 4;
-            body.write(new byte[padding], 0, padding);
-            offset += data.length + padding;
+            System.arraycopy(data, 0, result, offset, data.length);
+            offset += (data.length + 3) & ~3;
         }
-        output.writeBytes(header);
-        output.writeBytes(body.toByteArray());
-        var result = output.toByteArray();
-        put32(result, (int) headOffset + 8, (0xB1B0AFBAL - checksum(result)) & 0xffffffffL);
+        put32(result, headOffset + 8, (0xB1B0AFBAL - checksum(result)) & 0xffffffffL);
         return result;
     }
 

@@ -3,10 +3,14 @@ package org.skaldpdf.sign.internal;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
+import java.security.KeyPairGenerator;
+import java.time.Instant;
 import java.util.HexFormat;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DerTest {
     @Test
@@ -34,5 +38,32 @@ class DerTest {
         var asSet = Der.set(first, second);
         var reconstructed = DerReader.of(implicit).enter(0xa0).contentAsSet();
         assertArrayEquals(asSet, reconstructed);
+    }
+
+    @Test
+    void sortsSetMembersByUnsignedByteOrder() {
+        var low = Der.octetString(new byte[] {0x7f});
+        var high = Der.octetString(new byte[] {(byte) 0x80});
+        var set = Der.set(high, low);
+        var reader = DerReader.of(set).enter(0x31);
+        assertArrayEquals(new byte[] {0x7f}, reader.octetString());
+        assertArrayEquals(new byte[] {(byte) 0x80}, reader.octetString());
+    }
+
+    @Test
+    void selfSignedCertificateUppercasesCountryInRootLocale() throws Exception {
+        var previous = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            var generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            var now = Instant.parse("2026-01-01T00:00:00Z");
+            var cert = X509SelfSigned.create(
+                generator.generateKeyPair(), "Test", "Org", "it", now, now.plusSeconds(3600));
+            assertTrue(cert.getSubjectX500Principal().getName().contains("C=IT"),
+                cert.getSubjectX500Principal().getName());
+        } finally {
+            Locale.setDefault(previous);
+        }
     }
 }

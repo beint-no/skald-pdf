@@ -43,8 +43,19 @@ public final class Ean13Barcode implements ImageSource {
 
     private Ean13Barcode(String value, float moduleWidth, float barHeight, float fontSize,
                          int leftQuietModules, int rightQuietModules) {
-        this.value = normalize(value);
-        this.modules = encode(this.value);
+        this(normalize(value), moduleWidth, barHeight, fontSize, leftQuietModules, rightQuietModules, true);
+    }
+
+    private Ean13Barcode(String normalizedValue, float moduleWidth, float barHeight, float fontSize,
+                         int leftQuietModules, int rightQuietModules, boolean ignored) {
+        this(normalizedValue, encode(normalizedValue), moduleWidth, barHeight, fontSize,
+            leftQuietModules, rightQuietModules);
+    }
+
+    private Ean13Barcode(String normalizedValue, byte[] precomputedModules, float moduleWidth, float barHeight,
+                         float fontSize, int leftQuietModules, int rightQuietModules) {
+        this.value = normalizedValue;
+        this.modules = precomputedModules;
         this.moduleWidth = positive(moduleWidth, "moduleWidth");
         this.barHeight = positive(barHeight, "barHeight");
         this.fontSize = positive(fontSize, "fontSize");
@@ -76,25 +87,25 @@ public final class Ean13Barcode implements ImageSource {
     }
 
     public Ean13Barcode withModuleWidth(float value) {
-        return new Ean13Barcode(this.value, value, barHeight, fontSize, leftQuietModules, rightQuietModules);
+        return new Ean13Barcode(this.value, modules, value, barHeight, fontSize, leftQuietModules, rightQuietModules);
     }
 
     public Ean13Barcode withBarHeight(float value) {
-        return new Ean13Barcode(this.value, moduleWidth, value, fontSize, leftQuietModules, rightQuietModules);
+        return new Ean13Barcode(this.value, modules, moduleWidth, value, fontSize, leftQuietModules, rightQuietModules);
     }
 
     public Ean13Barcode withFontSize(float value) {
-        return new Ean13Barcode(this.value, moduleWidth, barHeight, value, leftQuietModules, rightQuietModules);
+        return new Ean13Barcode(this.value, modules, moduleWidth, barHeight, value, leftQuietModules, rightQuietModules);
     }
 
     public Ean13Barcode withQuietZones(int leftModules, int rightModules) {
-        return new Ean13Barcode(value, moduleWidth, barHeight, fontSize, leftModules, rightModules);
+        return new Ean13Barcode(value, modules, moduleWidth, barHeight, fontSize, leftModules, rightModules);
     }
 
     /** Computes the check digit for exactly twelve EAN-13 payload digits. */
     public static int checkDigit(String payload) {
         Objects.requireNonNull(payload, "payload");
-        if (!payload.matches("\\d{12}")) {
+        if (payload.length() != 12 || !isAsciiDigits(payload)) {
             throw new IllegalArgumentException("An EAN-13 payload must contain exactly 12 digits");
         }
         var total = 0;
@@ -134,10 +145,14 @@ public final class Ean13Barcode implements ImageSource {
             if (black && runStart < 0) {
                 runStart = index;
             } else if (!black && runStart >= 0) {
-                operators.append(number(barsX + runStart * scaledModuleWidth)).append(' ')
-                    .append(number(barBottom)).append(' ')
-                    .append(number((index - runStart) * scaledModuleWidth)).append(' ')
-                    .append(number(barHeight * scaleY)).append(" re\n");
+                PdfNumbers.append(operators, barsX + runStart * scaledModuleWidth);
+                operators.append(' ');
+                PdfNumbers.append(operators, barBottom);
+                operators.append(' ');
+                PdfNumbers.append(operators, (index - runStart) * scaledModuleWidth);
+                operators.append(' ');
+                PdfNumbers.append(operators, barHeight * scaleY);
+                operators.append(" re\n");
                 runStart = -1;
             }
         }
@@ -161,14 +176,18 @@ public final class Ean13Barcode implements ImageSource {
     private static void drawCentered(PdfPage page, org.skaldpdf.font.PdfFont font, String text,
                                      float centerX, float baseline, float fontSize) {
         var run = font.glyphRun(text);
+        var glyphs = run.glyphs();
         var textWidth = run.advance() * fontSize / 1_000f;
         var fontName = page.registerFont(font, run);
-        var operators = new StringBuilder(96 + run.glyphs().length * 4)
-            .append("0 0 0 rg\nBT\n/").append(fontName).append(' ')
-            .append(number(fontSize)).append(" Tf\n1 0 0 1 ")
-            .append(number(centerX - textWidth / 2f)).append(' ')
-            .append(number(baseline)).append(" Tm\n<");
-        for (var glyph : run.glyphs()) {
+        var operators = new StringBuilder(96 + glyphs.length * 4)
+            .append("0 0 0 rg\nBT\n/").append(fontName).append(' ');
+        PdfNumbers.append(operators, fontSize);
+        operators.append(" Tf\n1 0 0 1 ");
+        PdfNumbers.append(operators, centerX - textWidth / 2f);
+        operators.append(' ');
+        PdfNumbers.append(operators, baseline);
+        operators.append(" Tm\n<");
+        for (var glyph : glyphs) {
             PdfNumbers.appendHex4(operators, glyph);
         }
         page.append(operators.append("> Tj\nET\n").toString());
@@ -176,7 +195,7 @@ public final class Ean13Barcode implements ImageSource {
 
     private static String normalize(String value) {
         Objects.requireNonNull(value, "value");
-        if (!value.matches("\\d{12,13}")) {
+        if ((value.length() != 12 && value.length() != 13) || !isAsciiDigits(value)) {
             throw new IllegalArgumentException("EAN-13 requires 12 payload digits or 13 digits with a check digit");
         }
         var complete = value.length() == 12 ? value + checkDigit(value) : value;
@@ -184,6 +203,16 @@ public final class Ean13Barcode implements ImageSource {
             throw new IllegalArgumentException("Invalid EAN-13 check digit");
         }
         return complete;
+    }
+
+    static boolean isAsciiDigits(String value) {
+        for (int index = 0; index < value.length(); index++) {
+            var ch = value.charAt(index);
+            if (ch < '0' || ch > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static byte[] encode(String value) {
@@ -210,9 +239,5 @@ public final class Ean13Barcode implements ImageSource {
             throw new IllegalArgumentException(name + " must be finite and positive");
         }
         return value;
-    }
-
-    private static String number(float value) {
-        return PdfNumbers.format(value);
     }
 }

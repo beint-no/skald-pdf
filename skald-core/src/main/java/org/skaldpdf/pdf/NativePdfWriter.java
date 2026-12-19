@@ -29,6 +29,19 @@ import java.util.zip.DeflaterOutputStream;
 final class NativePdfWriter {
     private static final byte[] HEADER = "%PDF-2.0\n%\u00e2\u00e3\u00cf\u00d3\n"
         .getBytes(StandardCharsets.ISO_8859_1);
+    private static final byte[] STREAM_MARKER = "\nstream\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ENDSTREAM = "\nendstream".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ENDOBJ = "\nendobj\n".getBytes(StandardCharsets.US_ASCII);
+    private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+    private static final Set<String> SKIPPED_IMPORTED_PAGE_KEYS = Set.of(
+        "Type", "Parent", "MediaBox", "CropBox", "Resources", "Contents",
+        "StructParents", "Annots", "AA", "JS", "PresSteps"
+    );
+    private static final Set<String> SKIPPED_IMPORTED_RESOURCE_KEYS = Set.of(
+        "Font", "XObject", "ExtGState", "Shading"
+    );
+    private static final Set<String> UNSAFE_ANNOTATION_KEYS = Set.of("AA", "JS", "OpenAction");
+    private static final Set<String> SAFE_ACTION_TYPES = Set.of("URI", "GoTo");
     private final int compressionLevel;
     private final Compression compression;
     private final boolean experimentalJpegXl;
@@ -285,9 +298,7 @@ final class NativePdfWriter {
         var dictionary = imported.dictionary();
         var result = new StringBuilder("<< /Type /Page /Parent ").append(pagesObject).append(" 0 R");
         dictionary.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
-            if (!Set.of("Type", "Parent", "MediaBox", "CropBox", "Resources", "Contents",
-                    "StructParents", "Annots", "AA", "JS", "PresSteps")
-                .contains(entry.getKey())) {
+            if (!SKIPPED_IMPORTED_PAGE_KEYS.contains(entry.getKey())) {
                 result.append(" /").append(name(entry.getKey())).append(' ')
                     .append(importer.direct(entry.getValue()));
             }
@@ -351,7 +362,7 @@ final class NativePdfWriter {
             : importer.dictionary(resourcesValue, "page Resources").values();
         var result = new StringBuilder("<<");
         resources.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
-            if (!Set.of("Font", "XObject", "ExtGState", "Shading").contains(entry.getKey())) {
+            if (!SKIPPED_IMPORTED_RESOURCE_KEYS.contains(entry.getKey())) {
                 result.append(" /").append(name(entry.getKey())).append(' ')
                     .append(importer.direct(entry.getValue()));
             }
@@ -510,6 +521,9 @@ final class NativePdfWriter {
                     };
                     candidate[column] = (byte) (current - prediction);
                     score += Math.abs((int) candidate[column]);
+                    if (score >= bestScore) {
+                        break;
+                    }
                 }
                 if (score < bestScore) {
                     bestScore = score;
@@ -786,11 +800,10 @@ final class NativePdfWriter {
     }
 
     private static boolean isStream(byte[] body) {
-        var marker = "\nstream\n".getBytes(StandardCharsets.US_ASCII);
         outer:
-        for (int offset = 0; offset <= body.length - marker.length; offset++) {
-            for (int index = 0; index < marker.length; index++) {
-                if (body[offset + index] != marker[index]) {
+        for (int offset = 0; offset <= body.length - STREAM_MARKER.length; offset++) {
+            for (int index = 0; index < STREAM_MARKER.length; index++) {
+                if (body[offset + index] != STREAM_MARKER[index]) {
                     continue outer;
                 }
             }
@@ -823,7 +836,7 @@ final class NativePdfWriter {
         try {
             result.write(ascii(header.toString()));
             result.write(payload);
-            result.write(ascii("\nendstream"));
+            result.write(ENDSTREAM);
         } catch (IOException impossible) {
             throw new AssertionError(impossible);
         }
@@ -848,7 +861,7 @@ final class NativePdfWriter {
     private static void writeIndirect(OutputStream output, int number, byte[] body) throws IOException {
         output.write(ascii(number + " 0 obj\n"));
         output.write(body);
-        output.write(ascii("\nendobj\n"));
+        output.write(ENDOBJ);
     }
 
     private static byte[] xref(long[] offsets, Map<Integer, PackedLocation> packed, int lastObject) {
@@ -868,15 +881,24 @@ final class NativePdfWriter {
     private static String fileIdentifier(ObjectStore objects) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
-            digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(objects.rootObject).array());
+            var intBuffer = new byte[Integer.BYTES];
+            updateInt(digest, intBuffer, objects.rootObject);
             for (int number = 1; number <= objects.size(); number++) {
-                digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(number).array());
+                updateInt(digest, intBuffer, number);
                 digest.update(objects.get(number));
             }
             return hex(digest.digest(), 16);
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }
+    }
+
+    private static void updateInt(MessageDigest digest, byte[] buffer, int value) {
+        buffer[0] = (byte) (value >>> 24);
+        buffer[1] = (byte) (value >>> 16);
+        buffer[2] = (byte) (value >>> 8);
+        buffer[3] = (byte) value;
+        digest.update(buffer);
     }
 
     private static Map<PdfFont, FontAggregate> collectFonts(List<PdfPage> pages) {
@@ -955,8 +977,8 @@ final class NativePdfWriter {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             digest.update(font.postScriptName().getBytes(StandardCharsets.UTF_8));
-            glyphs.stream().sorted().forEach(glyph ->
-                digest.update(ByteBuffer.allocate(4).putInt(glyph).array()));
+            var intBuffer = new byte[Integer.BYTES];
+            glyphs.stream().sorted().forEach(glyph -> updateInt(digest, intBuffer, glyph));
             var hash = digest.digest();
             var result = new StringBuilder(6);
             for (int index = 0; index < 6; index++) {
@@ -979,21 +1001,24 @@ final class NativePdfWriter {
             cmap.append(count).append(" beginbfchar\n");
             for (int index = offset; index < offset + count; index++) {
                 var entry = entries.get(index);
-                cmap.append('<').append(hex(entry.getKey(), 4)).append("> <")
-                    .append(utf16Hex(entry.getValue())).append(">\n");
+                cmap.append('<');
+                PdfNumbers.appendHex4(cmap, entry.getKey());
+                cmap.append("> <");
+                appendUtf16Hex(cmap, entry.getValue());
+                cmap.append(">\n");
             }
             cmap.append("endbfchar\n");
         }
         return ascii(cmap.append("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n").toString());
     }
 
-    private static String utf16Hex(int codePoint) {
-        var characters = Character.toChars(codePoint);
-        var result = new StringBuilder(characters.length * 4);
-        for (var character : characters) {
-            result.append(hex(character, 4));
+    private static void appendUtf16Hex(StringBuilder result, int codePoint) {
+        if (Character.isBmpCodePoint(codePoint)) {
+            PdfNumbers.appendHex4(result, codePoint);
+        } else {
+            PdfNumbers.appendHex4(result, Character.highSurrogate(codePoint));
+            PdfNumbers.appendHex4(result, Character.lowSurrogate(codePoint));
         }
-        return result.toString();
     }
 
     private static String xmp(PdfDocumentInfo information, String language) {
@@ -1092,19 +1117,15 @@ final class NativePdfWriter {
     }
 
     private String textString(String value) {
-        var utf16 = new StringBuilder("\uFEFF").append(value).toString().getBytes(StandardCharsets.UTF_16BE);
         if (encryption != null) {
+            var utf16 = ("\uFEFF" + value).getBytes(StandardCharsets.UTF_16BE);
             return "<" + hex(encryption.encrypt(utf16)) + ">";
         }
-        var result = new StringBuilder("<FEFF");
-        for (var character : value.toCharArray()) {
-            PdfNumbers.appendHex4(result, character);
+        var result = new StringBuilder(value.length() * 4 + 6).append("<FEFF");
+        for (int index = 0; index < value.length(); index++) {
+            PdfNumbers.appendHex4(result, value.charAt(index));
         }
         return result.append('>').toString();
-    }
-
-    private static String hex(int value, int digits) {
-        return format("%0" + digits + "X", value);
     }
 
     private static String hex(byte[] bytes) {
@@ -1114,7 +1135,8 @@ final class NativePdfWriter {
     private static String hex(byte[] bytes, int length) {
         var result = new StringBuilder(length * 2);
         for (int index = 0; index < length; index++) {
-            result.append(hex(bytes[index] & 0xff, 2));
+            var value = bytes[index] & 0xff;
+            result.append(HEX[value >>> 4]).append(HEX[value & 0xf]);
         }
         return result.toString();
     }
@@ -1128,17 +1150,35 @@ final class NativePdfWriter {
     }
 
     private static String name(String value) {
+        var needsEscape = false;
+        for (int index = 0; index < value.length(); index++) {
+            var ch = value.charAt(index);
+            if (!isUnescapedNameChar(ch)) {
+                needsEscape = true;
+                break;
+            }
+        }
+        if (!needsEscape) {
+            return value;
+        }
         var bytes = value.getBytes(StandardCharsets.ISO_8859_1);
-        var result = new StringBuilder(bytes.length);
+        var result = new StringBuilder(bytes.length + 4);
         for (var item : bytes) {
             var unsigned = item & 0xff;
-            if (unsigned >= 33 && unsigned <= 126 && "()<>[]{}/%#".indexOf(unsigned) < 0) {
+            if (isUnescapedNameChar(unsigned)) {
                 result.append((char) unsigned);
             } else {
-                result.append('#').append(format("%02X", unsigned));
+                result.append('#').append(HEX[unsigned >>> 4]).append(HEX[unsigned & 0xf]);
             }
         }
         return result.toString();
+    }
+
+    private static boolean isUnescapedNameChar(int value) {
+        return value >= 33 && value <= 126 && switch (value) {
+            case '(', ')', '<', '>', '[', ']', '{', '}', '/', '%', '#' -> false;
+            default -> true;
+        };
     }
 
     private static final class FontAggregate {
@@ -1191,7 +1231,7 @@ final class NativePdfWriter {
             }
             var cleaned = new LinkedHashMap<String, CosValue>();
             dictionary.values().forEach((key, item) -> {
-                if (Set.of("AA", "JS", "OpenAction").contains(key)) {
+                if (UNSAFE_ANNOTATION_KEYS.contains(key)) {
                     return;
                 }
                 if ("A".equals(key) && isUnsafeAction(source.resolve(item))) {
@@ -1206,7 +1246,7 @@ final class NativePdfWriter {
             if (!(value instanceof CosDictionary dictionary) || !(dictionary.get("S") instanceof CosName name)) {
                 return true;
             }
-            return !Set.of("URI", "GoTo").contains(name.value());
+            return !SAFE_ACTION_TYPES.contains(name.value());
         }
 
         String direct(CosValue value) {
@@ -1269,7 +1309,7 @@ final class NativePdfWriter {
                 output.write(ascii(dictionary.toString()));
                 if (payload == null) stream.writeEncodedTo(output);
                 else output.write(payload);
-                output.write(ascii("\nendstream"));
+                output.write(ENDSTREAM);
             } catch (IOException impossible) {
                 throw new AssertionError(impossible);
             }
@@ -1493,7 +1533,7 @@ final class NativePdfWriter {
             try {
                 output.write(ascii(dictionary.toString()));
                 stream.writeEncodedTo(output);
-                output.write(ascii("\nendstream"));
+                output.write(ENDSTREAM);
             } catch (IOException impossible) {
                 throw new AssertionError(impossible);
             }

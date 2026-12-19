@@ -68,16 +68,12 @@ public final class PdfNumbers {
         var fraction = scaled % 100_000L;
         if (fraction != 0L) {
             output.append('.');
-            var digits = new char[5];
-            for (int index = 4; index >= 0; index--) {
-                digits[index] = (char) ('0' + (fraction % 10L));
-                fraction /= 10L;
+            var scale = 10_000L;
+            while (fraction != 0L) {
+                output.append((char) ('0' + (fraction / scale)));
+                fraction %= scale;
+                scale /= 10L;
             }
-            var last = 4;
-            while (last > 0 && digits[last] == '0') {
-                last--;
-            }
-            output.append(digits, 0, last + 1);
         }
     }
 

@@ -2,10 +2,7 @@ package org.skaldpdf.sign.internal;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
-import java.util.List;
 
 /** Minimal DER encoder for the CMS SignedData subset Skald emits. */
 public final class Der {
@@ -17,15 +14,15 @@ public final class Der {
     }
 
     public static byte[] set(byte[]... children) {
-        var sorted = new ArrayList<>(List.of(children));
-        sorted.sort(Comparator.comparing(Der::hex));
-        return constructed(0x31, concat(sorted.toArray(byte[][]::new)));
+        var sorted = children.clone();
+        Arrays.sort(sorted, Arrays::compareUnsigned);
+        return constructed(0x31, concat(sorted));
     }
 
     public static byte[] implicitSet(int tag, byte[]... children) {
-        var sorted = new ArrayList<>(List.of(children));
-        sorted.sort(Comparator.comparing(Der::hex));
-        return constructed(0xa0 + tag, concat(sorted.toArray(byte[][]::new)));
+        var sorted = children.clone();
+        Arrays.sort(sorted, Arrays::compareUnsigned);
+        return constructed(0xa0 + tag, concat(sorted));
     }
 
     public static byte[] integer(int value) {
@@ -156,14 +153,6 @@ public final class Der {
         for (int index = count - 1; index >= 0; index--) {
             output.write(stack[index]);
         }
-    }
-
-    private static String hex(byte[] bytes) {
-        var result = new StringBuilder(bytes.length * 2);
-        for (var value : bytes) {
-            result.append(String.format("%02X", value & 0xff));
-        }
-        return result.toString();
     }
 
     public static byte[] skipTagLength(byte[] encoded) {

@@ -9,14 +9,12 @@ import org.skaldpdf.image.ImageData;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -43,6 +41,21 @@ final class NativePdfParser {
     private static final int MAXIMUM_DEPTH = 128;
     private static final int MAXIMUM_DECODED_STRUCTURAL_BYTES = 128 * 1024 * 1024;
     private static final int STARTXREF_SEARCH_BYTES = 1024 * 1024;
+    private static final byte[] PDF_HEADER_PREFIX = "%PDF-".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ENDSTREAM_TOKEN = "endstream".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] STARTXREF_TOKEN = "startxref".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] FOUR_ZEROS = new byte[4];
+    private static final Set<String> LOSSLESS_RECOMPRESS_FILTERS = Set.of(
+        "FlateDecode", "Fl", "ASCIIHexDecode", "AHx", "ASCII85Decode", "A85"
+    );
+    private static final Set<String> BROTLI_RECOMPRESS_FILTERS = Set.of(
+        "", "FlateDecode", "Fl", "BrotliDecode", "ASCIIHexDecode", "AHx", "ASCII85Decode", "A85"
+    );
+    private static final Set<String> PREDICTED_FILTERS = Set.of("FlateDecode", "Fl", "BrotliDecode");
+    private static final List<String> CONFORMANCE_MARKERS = List.of(
+        "pdfaid:", "pdfxid:", "pdfuaid:", "pdfeid:", "pdfvtid:",
+        "pdfa/ns/id", "pdfx/ns/id", "pdfua/ns/id", "pdfe/ns/id", "pdfvt/ns/id"
+    );
 
     private final byte[] source;
     private final String headerVersion;
@@ -74,9 +87,9 @@ final class NativePdfParser {
             throw new IllegalArgumentException("PDF input size is outside the supported range");
         }
         this.source = copy ? source.clone() : source;
-        require(startsWith(this.source, 0, "%PDF-"), "Input does not have a PDF header");
+        require(startsWith(this.source, 0, PDF_HEADER_PREFIX), "Input does not have a PDF header");
         headerVersion = new String(this.source, 5, 3, StandardCharsets.US_ASCII);
-        require(headerVersion.matches("(?:1\\.[0-7]|2\\.0)"), "Unsupported PDF header version");
+        require(isSupportedHeaderVersion(headerVersion), "Unsupported PDF header version");
         startXref = intExact(findStartXref(), "startxref offset");
         readCrossReferences(startXref);
         if (encrypted) {
@@ -496,12 +509,10 @@ final class NativePdfParser {
         }
         var filters = filterNames(dictionary.get("Filter"));
         var unfiltered = filters.isEmpty();
-        if (!unfiltered && (filters.size() != 1 || !Set.of(
-            "FlateDecode", "Fl", "ASCIIHexDecode", "AHx", "ASCII85Decode", "A85"
-        ).contains(filters.getFirst()))) {
+        if (!unfiltered && (filters.size() != 1 || !LOSSLESS_RECOMPRESS_FILTERS.contains(filters.getFirst()))) {
             return stream;
         }
-        var flate = !unfiltered && Set.of("FlateDecode", "Fl").contains(filters.getFirst());
+        var flate = !unfiltered && isFlateFilter(filters.getFirst());
         if (!flate && !identityDecodeParameters(dictionary.get("DecodeParms"))) {
             return stream;
         }
@@ -554,10 +565,10 @@ final class NativePdfParser {
             return stream;
         }
         var filter = filters.isEmpty() ? "" : filters.getFirst();
-        if (!Set.of("", "FlateDecode", "Fl", "BrotliDecode", "ASCIIHexDecode", "AHx", "ASCII85Decode", "A85").contains(filter)) {
+        if (!BROTLI_RECOMPRESS_FILTERS.contains(filter)) {
             return stream;
         }
-        var predicted = Set.of("FlateDecode", "Fl", "BrotliDecode").contains(filter);
+        var predicted = PREDICTED_FILTERS.contains(filter);
         if (!predicted && !identityDecodeParameters(dictionary.get("DecodeParms"))) {
             return stream;
         }
@@ -635,7 +646,7 @@ final class NativePdfParser {
         require(width > 0 && height > 0, "Image dimensions must be positive");
         require(bits == 8, "Only 8-bit images can be decoded");
         var filters = filterNames(dictionary.get("Filter"));
-        var jpeg = !filters.isEmpty() && Set.of("DCTDecode", "DCT").contains(filters.getLast());
+        var jpeg = !filters.isEmpty() && isDctFilter(filters.getLast());
         var jxl = !filters.isEmpty() && filters.getLast().equals("JXLDecode");
         var data = decodeFilters(stream, "image", jpeg || jxl);
         if (jxl) {
@@ -748,7 +759,7 @@ final class NativePdfParser {
             var height = integer(resolve(dictionary.get("Height")), "soft-mask Height");
             var bits = integer(resolve(dictionary.get("BitsPerComponent")), "soft-mask BitsPerComponent");
             var type = dictionary.get("Type");
-            return width > 0 && height > 0 && Set.of(1, 2, 4, 8, 16).contains(bits)
+            return width > 0 && height > 0 && isValidBitDepth(bits)
                 && (type == null || isName(type, "XObject"))
                 && isName(dictionary.get("Subtype"), "Image")
                 && colorSpaceName(dictionary.get("ColorSpace")).equals("DeviceGray")
@@ -768,29 +779,46 @@ final class NativePdfParser {
         return false;
     }
 
+    private static boolean isFlateFilter(String filter) {
+        return filter.equals("FlateDecode") || filter.equals("Fl");
+    }
+
+    private static boolean isDctFilter(String filter) {
+        return filter.equals("DCTDecode") || filter.equals("DCT");
+    }
+
+    private static boolean isValidBitDepth(int bits) {
+        return bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16;
+    }
+
+    private static boolean isSupportedHeaderVersion(String version) {
+        return version.length() == 3 && version.charAt(1) == '.'
+            && ((version.charAt(0) == '1' && version.charAt(2) >= '0' && version.charAt(2) <= '7')
+                || (version.charAt(0) == '2' && version.charAt(2) == '0'));
+    }
+
     private static boolean losslessCompressionFilter(String filter) {
-        return Set.of("FlateDecode", "Fl").contains(filter) || filter.equals("BrotliDecode") && BrotliCodecs.canDecode();
+        return isFlateFilter(filter) || filter.equals("BrotliDecode") && BrotliCodecs.canDecode();
+    }
+
+    private static boolean isSupportedImageWrapperFilter(String filter) {
+        return LOSSLESS_RECOMPRESS_FILTERS.contains(filter)
+            || filter.equals("BrotliDecode") && BrotliCodecs.canDecode();
     }
 
     private static boolean supportedImageFilters(List<String> filters, boolean jpeg) {
         if (!filters.isEmpty() && filters.getLast().equals("JXLDecode")) {
             return org.skaldpdf.image.JpegXlCodecs.available()
-                && filters.subList(0, filters.size() - 1).stream().allMatch(filter ->
-                    Set.of("FlateDecode", "Fl", "ASCIIHexDecode", "AHx", "ASCII85Decode", "A85").contains(filter)
-                        || filter.equals("BrotliDecode") && BrotliCodecs.canDecode());
+                && filters.subList(0, filters.size() - 1).stream().allMatch(NativePdfParser::isSupportedImageWrapperFilter);
         }
         if (!jpeg) {
-            return !filters.isEmpty() && filters.stream().allMatch(filter ->
-                Set.of("FlateDecode", "Fl", "ASCIIHexDecode", "AHx", "ASCII85Decode", "A85").contains(filter)
-                    || filter.equals("BrotliDecode") && BrotliCodecs.canDecode());
+            return !filters.isEmpty() && filters.stream().allMatch(NativePdfParser::isSupportedImageWrapperFilter);
         }
-        if (filters.isEmpty() || !Set.of("DCTDecode", "DCT").contains(filters.getLast())) {
+        if (filters.isEmpty() || !isDctFilter(filters.getLast())) {
             return false;
         }
         return filters.subList(0, filters.size() - 1).stream()
-            .allMatch(filter -> Set.of(
-                "FlateDecode", "Fl", "ASCIIHexDecode", "AHx", "ASCII85Decode", "A85"
-            ).contains(filter) || filter.equals("BrotliDecode") && BrotliCodecs.canDecode());
+            .allMatch(NativePdfParser::isSupportedImageWrapperFilter);
     }
 
     private boolean identityImageDecode(CosValue value, int components) {
@@ -1297,7 +1325,7 @@ final class NativePdfParser {
                 cursor.skipWhitespace();
                 cursor.expectKeyword("endstream");
             } else {
-                var end = indexOf(source, ascii("endstream"), cursor.position());
+                var end = indexOf(source, ENDSTREAM_TOKEN, cursor.position());
                 require(end >= cursor.position(), "PDF stream has no endstream marker");
                 var actualEnd = end;
                 while (actualEnd > cursor.position()
@@ -1417,10 +1445,13 @@ final class NativePdfParser {
     }
 
     private CosValue filterParameters(CosValue value, int index, int filterCount) {
-        if (value == null || resolve(value) instanceof CosNull) {
+        if (value == null) {
             return new CosNull();
         }
         var resolved = resolve(value);
+        if (resolved instanceof CosNull) {
+            return new CosNull();
+        }
         if (resolved instanceof CosArray array) {
             require(array.values().size() == filterCount, "DecodeParms must match the filter array");
             return resolve(array.values().get(index));
@@ -1513,8 +1544,7 @@ final class NativePdfParser {
 
     private boolean validCompressionEncoding(CosStream stream) {
         var filters = filterNames(stream.dictionary().get("Filter"));
-        if (filters.stream().noneMatch(filter -> Set.of("FlateDecode", "Fl").contains(filter)
-            || filter.equals("BrotliDecode") && BrotliCodecs.canDecode())) {
+        if (filters.stream().noneMatch(NativePdfParser::losslessCompressionFilter)) {
             return true;
         }
         var data = stream.encodedBytes();
@@ -1523,7 +1553,7 @@ final class NativePdfParser {
             for (var index = 0; index < filters.size(); index++) {
                 var filter = filters.get(index);
                 if (index == filters.size() - 1) {
-                    if (Set.of("FlateDecode", "Fl").contains(filter)) {
+                    if (isFlateFilter(filter)) {
                         inflate(data, "Flate preflight", null);
                         return true;
                     }
@@ -1564,7 +1594,7 @@ final class NativePdfParser {
         var colors = optionalInteger(parameters, "Colors", 1);
         var bits = optionalInteger(parameters, "BitsPerComponent", 8);
         var columns = optionalInteger(parameters, "Columns", 1);
-        require(colors > 0 && Set.of(1, 2, 4, 8, 16).contains(bits) && columns > 0,
+        require(colors > 0 && isValidBitDepth(bits) && columns > 0,
             "Unsupported predictor parameters");
         var samples = (long) colors * columns;
         var rowLength = Math.addExact(Math.multiplyExact(samples, bits), 7) / 8;
@@ -1710,7 +1740,7 @@ final class NativePdfParser {
             }
             if (item == 'z') {
                 require(digits == 0, "ASCII85 z appears inside a group in " + description);
-                output.writeBytes(new byte[4]);
+                output.writeBytes(FOUR_ZEROS);
                 require(output.size() <= MAXIMUM_DECODED_STRUCTURAL_BYTES,
                     description + " exceeds the decoded size limit");
                 continue;
@@ -1745,11 +1775,10 @@ final class NativePdfParser {
     }
 
     private long findStartXref() {
-        var marker = ascii("startxref");
         var start = Math.max(0, source.length - STARTXREF_SEARCH_BYTES);
-        for (int offset = source.length - marker.length; offset >= start; offset--) {
-            if (startsWith(source, offset, marker)) {
-                var cursor = new Cursor(source, offset + marker.length);
+        for (int offset = source.length - STARTXREF_TOKEN.length; offset >= start; offset--) {
+            if (startsWith(source, offset, STARTXREF_TOKEN)) {
+                var cursor = new Cursor(source, offset + STARTXREF_TOKEN.length);
                 return cursor.readLong("startxref offset");
             }
         }
@@ -1847,14 +1876,6 @@ final class NativePdfParser {
         return PdfNumbers.isInteger(token);
     }
 
-    private static byte[] ascii(String value) {
-        return value.getBytes(StandardCharsets.US_ASCII);
-    }
-
-    private static boolean startsWith(byte[] bytes, int offset, String value) {
-        return startsWith(bytes, offset, ascii(value));
-    }
-
     private static boolean startsWith(byte[] bytes, int offset, byte[] value) {
         if (offset < 0 || offset + value.length > bytes.length) {
             return false;
@@ -1881,7 +1902,10 @@ final class NativePdfParser {
     }
 
     private static boolean isDelimiter(int value) {
-        return isWhitespace(value) || "()<>[]{}/%".indexOf(value) >= 0;
+        return isWhitespace(value) || switch (value) {
+            case '(', ')', '<', '>', '[', ']', '{', '}', '/', '%' -> true;
+            default -> false;
+        };
     }
 
     private static void require(boolean condition, String message) {
@@ -1906,10 +1930,10 @@ final class NativePdfParser {
             try {
                 var xmp = new String(decoded(metadata, "XMP metadata"), StandardCharsets.UTF_8)
                     .toLowerCase(java.util.Locale.ROOT);
-                if (List.of("pdfaid:", "pdfxid:", "pdfuaid:", "pdfeid:", "pdfvtid:",
-                    "pdfa/ns/id", "pdfx/ns/id", "pdfua/ns/id", "pdfe/ns/id", "pdfvt/ns/id")
-                    .stream().anyMatch(xmp::contains)) {
-                    return true;
+                for (var marker : CONFORMANCE_MARKERS) {
+                    if (xmp.contains(marker)) {
+                        return true;
+                    }
                 }
             } catch (RuntimeException unreadableMetadata) {
                 return true;
@@ -1967,6 +1991,7 @@ final class NativePdfParser {
         );
 
         private final MessageDigest digest;
+        private final byte[] intBuffer = new byte[Integer.BYTES];
         private final @Nullable CosDictionary catalogOverride;
         private final IdentityHashMap<CosStream, CosStream> replacements;
         private final Map<CosReference, CosReference> referenceAliases;
@@ -2060,7 +2085,11 @@ final class NativePdfParser {
         }
 
         private void integer(int value) {
-            digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(value).array());
+            intBuffer[0] = (byte) (value >>> 24);
+            intBuffer[1] = (byte) (value >>> 16);
+            intBuffer[2] = (byte) (value >>> 8);
+            intBuffer[3] = (byte) value;
+            digest.update(intBuffer);
         }
 
         private void bytes(char type, byte[] bytes) {
@@ -2122,11 +2151,16 @@ final class NativePdfParser {
 
         boolean consume(String value) {
             skipWhitespace();
-            var pattern = ascii(value);
-            if (!startsWith(bytes, position, pattern)) {
+            var length = value.length();
+            if (position + length > bytes.length) {
                 return false;
             }
-            position += pattern.length;
+            for (int index = 0; index < length; index++) {
+                if ((bytes[position + index] & 0xff) != value.charAt(index)) {
+                    return false;
+                }
+            }
+            position += length;
             return true;
         }
 
@@ -2203,7 +2237,22 @@ final class NativePdfParser {
             skipWhitespace();
             require(position < bytes.length && bytes[position] == '/', "Expected a PDF name");
             position++;
-            var output = new ByteArrayOutputStream();
+            var start = position;
+            while (position < bytes.length) {
+                var value = bytes[position] & 0xff;
+                if (isDelimiter(value)) {
+                    return new String(bytes, start, position - start, StandardCharsets.ISO_8859_1);
+                }
+                if (value == '#') {
+                    break;
+                }
+                position++;
+            }
+            if (position >= bytes.length) {
+                return new String(bytes, start, position - start, StandardCharsets.ISO_8859_1);
+            }
+            var output = new ByteArrayOutputStream(Math.max(16, position - start + 8));
+            output.write(bytes, start, position - start);
             while (position < bytes.length && !isDelimiter(bytes[position] & 0xff)) {
                 var value = bytes[position++] & 0xff;
                 if (value == '#') {

@@ -206,16 +206,19 @@ public final class PdfOptimizer {
         for (int y = 0; y < height; y++) {
             var top = (double) y * sourceHeight / height;
             var bottom = (double) (y + 1) * sourceHeight / height;
+            var syEnd = Math.min(sourceHeight, (int) Math.ceil(bottom));
             for (int x = 0; x < width; x++) {
                 var left = (double) x * sourceWidth / width;
                 var right = (double) (x + 1) * sourceWidth / width;
+                var sxEnd = Math.min(sourceWidth, (int) Math.ceil(right));
                 double sum = 0;
                 double area = 0;
-                for (int sy = (int) top; sy < Math.min(sourceHeight, Math.ceil(bottom)); sy++) {
+                for (int sy = (int) top; sy < syEnd; sy++) {
                     var coverY = Math.min(bottom, sy + 1) - Math.max(top, sy);
-                    for (int sx = (int) left; sx < Math.min(sourceWidth, Math.ceil(right)); sx++) {
+                    var rowOffset = sy * sourceWidth;
+                    for (int sx = (int) left; sx < sxEnd; sx++) {
                         var cover = coverY * (Math.min(right, sx + 1) - Math.max(left, sx));
-                        sum += cover * (source[sy * sourceWidth + sx] & 0xff);
+                        sum += cover * (source[rowOffset + sx] & 0xff);
                         area += cover;
                     }
                 }

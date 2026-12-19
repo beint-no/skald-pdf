@@ -31,10 +31,45 @@ public final class NativeBrotliCodec implements BrotliCodec {
 
     private static final class Decoder {
         private static final Optional<SymbolLookup> LIBRARY = library("dec");
+        private static final MethodHandle CREATE;
+        private static final MethodHandle DESTROY;
+        private static final MethodHandle PARAMETER;
+        private static final MethodHandle PROCESS;
+
+        static {
+            if (LIBRARY.isEmpty()) {
+                CREATE = DESTROY = PARAMETER = PROCESS = null;
+            } else {
+                var lib = LIBRARY.get();
+                CREATE = call(lib, "BrotliDecoderCreateInstance", FunctionDescriptor.of(ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+                DESTROY = call(lib, "BrotliDecoderDestroyInstance", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+                PARAMETER = call(lib, "BrotliDecoderSetParameter", FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                    ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+                PROCESS = call(lib, "BrotliDecoderDecompressStream", FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                    ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            }
+        }
     }
 
     private static final class Encoder {
         private static final Optional<SymbolLookup> LIBRARY = library("enc");
+        private static final MethodHandle MAX_COMPRESSED_SIZE;
+        private static final MethodHandle COMPRESS;
+
+        static {
+            if (LIBRARY.isEmpty()) {
+                MAX_COMPRESSED_SIZE = COMPRESS = null;
+            } else {
+                var lib = LIBRARY.get();
+                MAX_COMPRESSED_SIZE = call(lib, "BrotliEncoderMaxCompressedSize",
+                    FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
+                COMPRESS = call(lib, "BrotliEncoderCompress", FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                    ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
+                    ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            }
+        }
     }
 
     @Override
@@ -62,34 +97,24 @@ public final class NativeBrotliCodec implements BrotliCodec {
         if (maximumBytes < 0 || maximumBytes > MAXIMUM_BYTES) {
             throw new IllegalArgumentException("Brotli decoded limit must be between 0 and 128 MiB");
         }
-        var lib = Decoder.LIBRARY.orElseThrow(() -> new IllegalStateException("libbrotlidec is unavailable"));
-        var create = call(lib, "BrotliDecoderCreateInstance", FunctionDescriptor.of(ValueLayout.ADDRESS,
-            ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-        var destroy = call(lib, "BrotliDecoderDestroyInstance", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
-        var parameter = call(lib, "BrotliDecoderSetParameter", FunctionDescriptor.of(ValueLayout.JAVA_INT,
-            ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
-        var process = call(lib, "BrotliDecoderDecompressStream", FunctionDescriptor.of(ValueLayout.JAVA_INT,
-            ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
-            ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        if (Decoder.LIBRARY.isEmpty()) {
+            throw new IllegalStateException("libbrotlidec is unavailable");
+        }
         // Bound decoder-owned native allocations as well as decoded Java output. Large-window
         // headers must not be able to reserve an unbounded ring buffer before producing bytes.
         try (var arena = Arena.ofConfined(); var budget = new MemoryBudget((long) maximumBytes + 32 * 1024 * 1024)) {
             var linker = Linker.nativeLinker();
-            var allocate = MethodHandles.lookup().findVirtual(MemoryBudget.class, "allocate",
-                MethodType.methodType(MemorySegment.class, MemorySegment.class, long.class)).bindTo(budget);
-            var free = MethodHandles.lookup().findVirtual(MemoryBudget.class, "free",
-                MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class)).bindTo(budget);
-            var allocator = linker.upcallStub(allocate, FunctionDescriptor.of(ValueLayout.ADDRESS,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_LONG), arena);
-            var deallocator = linker.upcallStub(free, FunctionDescriptor.ofVoid(
-                ValueLayout.ADDRESS, ValueLayout.ADDRESS), arena);
-            var state = (MemorySegment) create.invokeExact(allocator, deallocator, MemorySegment.NULL);
+            var allocator = linker.upcallStub(MemoryBudget.ALLOC_HANDLE.bindTo(budget),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG), arena);
+            var deallocator = linker.upcallStub(MemoryBudget.FREE_HANDLE.bindTo(budget),
+                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS), arena);
+            var state = (MemorySegment) Decoder.CREATE.invokeExact(allocator, deallocator, MemorySegment.NULL);
             if (state.equals(MemorySegment.NULL)) {
                 throw new IllegalArgumentException("Unable to allocate bounded Brotli decoder");
             }
             try {
                 // BROTLI_DECODER_PARAM_LARGE_WINDOW = 1. PDF EXTN-BROTLI-1 v1.3 requires it.
-                if ((int) parameter.invokeExact(state, 1, 1) == 0) {
+                if ((int) Decoder.PARAMETER.invokeExact(state, 1, 1) == 0) {
                     throw new IllegalStateException("libbrotlidec does not support large-window Brotli");
                 }
                 var input = arena.allocateFrom(ValueLayout.JAVA_BYTE, encoded);
@@ -98,6 +123,7 @@ public final class NativeBrotliCodec implements BrotliCodec {
                 var nextIn = arena.allocate(ValueLayout.ADDRESS);
                 nextIn.set(ValueLayout.ADDRESS, 0, input);
                 var buffer = arena.allocate(CHUNK);
+                var chunk = collect ? new byte[CHUNK] : null;
                 var availableOut = arena.allocate(ValueLayout.JAVA_LONG);
                 var nextOut = arena.allocate(ValueLayout.ADDRESS);
                 var output = new ByteArrayOutputStream(collect ? Math.min(encoded.length, CHUNK) : 0);
@@ -107,15 +133,16 @@ public final class NativeBrotliCodec implements BrotliCodec {
                     availableOut.set(ValueLayout.JAVA_LONG, 0, (long) capacity);
                     nextOut.set(ValueLayout.ADDRESS, 0, buffer);
                     var previousIn = availableIn.get(ValueLayout.JAVA_LONG, 0);
-                    var result = (int) process.invokeExact(state, availableIn, nextIn, availableOut,
+                    var result = (int) Decoder.PROCESS.invokeExact(state, availableIn, nextIn, availableOut,
                         nextOut, MemorySegment.NULL);
                     var produced = capacity - Math.toIntExact(availableOut.get(ValueLayout.JAVA_LONG, 0));
                     total = Math.addExact(total, produced);
                     if (total > maximumBytes) {
                         throw new IllegalArgumentException("Brotli stream exceeds the decoded size limit");
                     }
-                    if (collect && produced > 0) {
-                        output.writeBytes(buffer.asSlice(0, produced).toArray(ValueLayout.JAVA_BYTE));
+                    if (chunk != null && produced > 0) {
+                        MemorySegment.copy(buffer, ValueLayout.JAVA_BYTE, 0, chunk, 0, produced);
+                        output.write(chunk, 0, produced);
                     }
                     if (result == 1) {
                         if (availableIn.get(ValueLayout.JAVA_LONG, 0) != 0) {
@@ -134,7 +161,7 @@ public final class NativeBrotliCodec implements BrotliCodec {
                     }
                 }
             } finally {
-                destroy.invokeExact(state);
+                Decoder.DESTROY.invokeExact(state);
             }
         } catch (IllegalArgumentException | IllegalStateException exception) {
             throw exception;
@@ -149,14 +176,11 @@ public final class NativeBrotliCodec implements BrotliCodec {
         if (quality < 0 || quality > 11 || decoded.length > MAXIMUM_BYTES) {
             throw new IllegalArgumentException("Brotli encoding requires quality 0..11 and at most 128 MiB");
         }
-        var lib = Encoder.LIBRARY.orElseThrow(() -> new IllegalStateException("libbrotlienc is unavailable"));
-        var size = call(lib, "BrotliEncoderMaxCompressedSize",
-            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
-        var compress = call(lib, "BrotliEncoderCompress", FunctionDescriptor.of(ValueLayout.JAVA_INT,
-            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
-            ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        if (Encoder.LIBRARY.isEmpty()) {
+            throw new IllegalStateException("libbrotlienc is unavailable");
+        }
         try (var arena = Arena.ofConfined()) {
-            var capacity = (long) size.invokeExact((long) decoded.length);
+            var capacity = (long) Encoder.MAX_COMPRESSED_SIZE.invokeExact((long) decoded.length);
             if (capacity <= 0 || capacity > Integer.MAX_VALUE) {
                 throw new IllegalArgumentException("Brotli encoded size is too large");
             }
@@ -165,7 +189,7 @@ public final class NativeBrotliCodec implements BrotliCodec {
             var written = arena.allocate(ValueLayout.JAVA_LONG);
             written.set(ValueLayout.JAVA_LONG, 0, capacity);
             // Standard-window output maximizes interoperability; decoding also accepts large windows.
-            if ((int) compress.invokeExact(quality, 22, 0, (long) decoded.length, input, written, output) == 0) {
+            if ((int) Encoder.COMPRESS.invokeExact(quality, 22, 0, (long) decoded.length, input, written, output) == 0) {
                 throw new IllegalStateException("Brotli compression failed");
             }
             return output.asSlice(0, written.get(ValueLayout.JAVA_LONG, 0)).toArray(ValueLayout.JAVA_BYTE);
@@ -211,6 +235,21 @@ public final class NativeBrotliCodec implements BrotliCodec {
 
     /** No exception may escape an upcall into C. All allocations are explicitly freed. */
     private static final class MemoryBudget implements AutoCloseable {
+        private static final MethodHandle ALLOC_HANDLE;
+        private static final MethodHandle FREE_HANDLE;
+
+        static {
+            try {
+                var lookup = MethodHandles.lookup();
+                ALLOC_HANDLE = lookup.findVirtual(MemoryBudget.class, "allocate",
+                    MethodType.methodType(MemorySegment.class, MemorySegment.class, long.class));
+                FREE_HANDLE = lookup.findVirtual(MemoryBudget.class, "free",
+                    MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class));
+            } catch (ReflectiveOperationException impossible) {
+                throw new ExceptionInInitializerError(impossible);
+            }
+        }
+
         private final long maximum;
         private long used;
         private final Map<Long, Allocation> allocations = new HashMap<>();

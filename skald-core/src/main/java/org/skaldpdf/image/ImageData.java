@@ -2,9 +2,9 @@ package org.skaldpdf.image;
 
 import org.jspecify.annotations.Nullable;
 import org.skaldpdf.pdf.PdfDocument;
+import org.skaldpdf.pdf.PdfNumbers;
 import org.skaldpdf.pdf.PdfPage;
 
-import java.util.Locale;
 import java.util.Objects;
 
 /** Immutable raster image prepared for direct PDF embedding. */
@@ -219,20 +219,15 @@ public final class ImageData implements ImageSource {
             throw new IllegalArgumentException("Image dimensions must be positive");
         }
         var imageName = page.registerImage(this);
-        page.append(new StringBuilder("q\n")
-            .append(number(width)).append(" 0 0 ").append(number(height)).append(' ')
-            .append(number(x)).append(' ').append(number(y)).append(" cm\n/")
-            .append(imageName).append(" Do\nQ\n").toString());
-    }
-
-    private static String number(float value) {
-        if (!Float.isFinite(value)) {
-            throw new IllegalArgumentException("PDF number must be finite");
-        }
-        if (value == Math.rint(value) && value >= Integer.MIN_VALUE && value <= Integer.MAX_VALUE) {
-            return Integer.toString((int) value);
-        }
-        var result = String.format(Locale.ROOT, "%.5f", value);
-        return result.replaceFirst("0+$", "").replaceFirst("\\.$", "");
+        var operators = new StringBuilder(64).append("q\n");
+        PdfNumbers.append(operators, width);
+        operators.append(" 0 0 ");
+        PdfNumbers.append(operators, height);
+        operators.append(' ');
+        PdfNumbers.append(operators, x);
+        operators.append(' ');
+        PdfNumbers.append(operators, y);
+        operators.append(" cm\n/").append(imageName).append(" Do\nQ\n");
+        page.append(operators.toString());
     }
 }
