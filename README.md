@@ -76,19 +76,19 @@ out of production modules. Published APIs are JSpecify `@NullMarked`: Kotlin
 and other consumers see non-null types by default, and `@Nullable` only where
 absence is a real value (logo, bank, due date, encryption). Optional text is
 empty, never null. Older Skald revisions remain the tail for older JDKs.
-Use version `1.25.0` for these modules.
+Use version `1.26.0` for these modules.
 
 ```kotlin
 dependencies {
-    implementation("no.beint.skaldpdf:skald-layout:1.25.0")
-    implementation("no.beint.skaldpdf:skald-fonts:1.25.0")         // direct SkaldSans API access
-    implementation("no.beint.skaldpdf:skald-barcode:1.25.0")        // optional symbols
-    implementation("no.beint.skaldpdf:skald-invoice-no:1.25.0")    // optional Norwegian invoice
-    implementation("no.beint.skaldpdf:skald-label-sticker:1.25.0") // optional clothing stickers
-    implementation("no.beint.skaldpdf:skald-sign:1.25.0")          // optional integrity seals
-    implementation("no.beint.skaldpdf:skald-image:1.25.0")         // optional JPEG/PNG/GIF/BMP/HEIC/JXL ingest
-    implementation("no.beint.skaldpdf:skald-optimize:1.25.0")      // optional received-PDF recompress
-    implementation("no.beint.skaldpdf:skald-optimize-jpegli:1.25.0") // optional bundled JPEGli encoder
+    implementation("no.beint.skaldpdf:skald-layout:1.26.0")
+    implementation("no.beint.skaldpdf:skald-fonts:1.26.0")         // direct SkaldSans API access
+    implementation("no.beint.skaldpdf:skald-barcode:1.26.0")        // optional symbols
+    implementation("no.beint.skaldpdf:skald-invoice-no:1.26.0")    // optional Norwegian invoice
+    implementation("no.beint.skaldpdf:skald-label-sticker:1.26.0") // optional clothing stickers
+    implementation("no.beint.skaldpdf:skald-sign:1.26.0")          // optional integrity seals
+    implementation("no.beint.skaldpdf:skald-image:1.26.0")         // optional JPEG/PNG/GIF/BMP/HEIC/JXL ingest
+    implementation("no.beint.skaldpdf:skald-optimize:1.26.0")      // optional received-PDF recompress
+    implementation("no.beint.skaldpdf:skald-optimize-jpegli:1.26.0") // optional bundled JPEGli encoder
 }
 ```
 
