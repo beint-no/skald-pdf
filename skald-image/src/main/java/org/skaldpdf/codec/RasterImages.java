@@ -186,27 +186,37 @@ public final class RasterImages {
         }
         var width = source.width();
         var height = source.height();
-        var alpha = source.alpha();
-        var samples = source.samples();
+        var alpha = source.alphaBuffer();
+        var samples = source.sampleBuffer();
         var type = alpha == null ? BufferedImage.TYPE_INT_RGB : BufferedImage.TYPE_INT_ARGB;
         var image = new BufferedImage(width, height, type);
         var dest = argbPixels(image);
         var pixels = dest != null ? dest : new int[Math.multiplyExact(width, height)];
         var gray = source.components() == 1;
-        var sampleOffset = 0;
-        for (int index = 0; index < pixels.length; index++) {
-            int red;
-            int green;
-            int blue;
-            if (gray) {
-                red = green = blue = samples[sampleOffset++] & 0xff;
-            } else {
-                red = samples[sampleOffset++] & 0xff;
-                green = samples[sampleOffset++] & 0xff;
-                blue = samples[sampleOffset++] & 0xff;
+        var rowBytes = Math.multiplyExact(width, source.components());
+        var sampleRow = new byte[rowBytes];
+        var alphaRow = alpha == null ? null : new byte[width];
+        var pixelIndex = 0;
+        for (int y = 0; y < height; y++) {
+            samples.get(y * rowBytes, sampleRow);
+            if (alphaRow != null) {
+                alpha.get(y * width, alphaRow);
             }
-            var alphaValue = alpha == null ? 255 : alpha[index] & 0xff;
-            pixels[index] = alphaValue << 24 | red << 16 | green << 8 | blue;
+            var sampleOffset = 0;
+            for (int x = 0; x < width; x++) {
+                int red;
+                int green;
+                int blue;
+                if (gray) {
+                    red = green = blue = sampleRow[sampleOffset++] & 0xff;
+                } else {
+                    red = sampleRow[sampleOffset++] & 0xff;
+                    green = sampleRow[sampleOffset++] & 0xff;
+                    blue = sampleRow[sampleOffset++] & 0xff;
+                }
+                var alphaValue = alphaRow == null ? 255 : alphaRow[x] & 0xff;
+                pixels[pixelIndex++] = alphaValue << 24 | red << 16 | green << 8 | blue;
+            }
         }
         if (dest == null) {
             image.setRGB(0, 0, width, height, pixels, 0, width);

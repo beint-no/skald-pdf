@@ -102,21 +102,25 @@ public final class PdfOptimizer {
 
     private static void replaceImages(PdfDocument document, OptimizeOptions options, ImageRecompressor recompressor) {
         var pending = new ArrayDeque<PendingImage>();
-        for (var image : document.importedImages()) {
-            var target = downsampled(image, options);
-            if (!eligible(target.image(), target.options(), recompressor)) continue;
-            CompletableFuture<Optional<ImageData>> result;
-            try {
-                result = recompressor.recompressAsync(target.image(), target.options());
-            } catch (RuntimeException unsupported) {
-                continue;
+        try {
+            for (var image : document.importedImages()) {
+                var target = downsampled(image, options);
+                if (!eligible(target.image(), target.options(), recompressor)) continue;
+                CompletableFuture<Optional<ImageData>> result;
+                try {
+                    result = recompressor.recompressAsync(target.image(), target.options());
+                } catch (RuntimeException unsupported) {
+                    continue;
+                }
+                pending.addLast(new PendingImage(image, target, result));
+                if (pending.size() == MAX_PENDING_IMAGES || pending.getFirst().result().isDone()) {
+                    pending.removeFirst().apply(document, recompressor);
+                }
             }
-            pending.addLast(new PendingImage(image, target, result));
-            if (pending.size() == MAX_PENDING_IMAGES || pending.getFirst().result().isDone()) {
-                pending.removeFirst().apply(document, recompressor);
-            }
+            while (!pending.isEmpty()) pending.removeFirst().apply(document, recompressor);
+        } finally {
+            while (!pending.isEmpty()) pending.removeFirst().result().cancel(true);
         }
-        while (!pending.isEmpty()) pending.removeFirst().apply(document, recompressor);
     }
 
     private record PendingImage(EmbeddedImage original, Target target, CompletableFuture<Optional<ImageData>> result) {
@@ -133,7 +137,7 @@ public final class PdfOptimizer {
             if (data == null) return;
             var image = target.image();
             var options = target.options();
-            if (data.encoding() != recompressor.encoding() || data.alpha() != null
+            if (data.encoding() != recompressor.encoding() || data.hasAlpha()
                 || data.components() != 1 && data.components() != 3
                 || image.requiresOriginalDimensions()
                     && (data.width() != image.width() || data.height() != image.height())
@@ -142,7 +146,7 @@ public final class PdfOptimizer {
             }
             if (data.jpeg()) data = OptimizedJpeg.mark(data, options,
                 image.jpeg() ? options.jpegQuality() : options.losslessQuality());
-            if (!options.worthReplacing(image.encodedLength(), data.samples().length)) {
+            if (!options.worthReplacing(image.encodedLength(), data.sampleLength())) {
                 return;
             }
             var resized = data.width() != image.width() || data.height() != image.height();

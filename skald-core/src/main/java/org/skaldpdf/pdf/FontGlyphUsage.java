@@ -3,7 +3,6 @@ package org.skaldpdf.pdf;
 import static org.skaldpdf.pdf.CosValue.CosArray;
 import static org.skaldpdf.pdf.CosValue.CosDictionary;
 import static org.skaldpdf.pdf.CosValue.CosName;
-import static org.skaldpdf.pdf.CosValue.CosReference;
 import static org.skaldpdf.pdf.CosValue.CosStream;
 
 import java.util.ArrayDeque;
@@ -54,7 +53,7 @@ final class FontGlyphUsage {
             usage.page(page);
         }
         usage.markInteractiveFormFonts();
-        var fonts = usage.documentFonts();
+        var fonts = parser.documentFonts();
         return new Usage(usage.glyphsByProgram(fonts), usage.cidsByMap(fonts));
     }
 
@@ -288,42 +287,6 @@ final class FontGlyphUsage {
         }
         result.keySet().removeAll(excluded);
         return result;
-    }
-
-    /** Every font dictionary reachable from the trailer, wherever it is used. */
-    private List<CosDictionary> documentFonts() {
-        var fonts = new ArrayList<CosDictionary>();
-        var seen = Collections.newSetFromMap(new IdentityHashMap<CosValue, Boolean>());
-        var references = new java.util.HashSet<CosReference>();
-        var pending = new ArrayDeque<CosValue>();
-        pending.add(parser.trailer());
-        while (!pending.isEmpty()) {
-            var value = pending.removeLast();
-            if (value instanceof CosReference reference) {
-                if (references.add(reference)) {
-                    pending.add(parser.resolve(reference));
-                }
-                continue;
-            }
-            if (!seen.add(value)) {
-                continue;
-            }
-            if (value instanceof CosArray array) {
-                pending.addAll(array.values());
-                continue;
-            }
-            var dictionary = value instanceof CosStream stream ? stream.dictionary()
-                : value instanceof CosDictionary plain ? plain : null;
-            if (dictionary == null) {
-                continue;
-            }
-            if (isName(dictionary.get("Type"), "Font") && !isName(dictionary.get("Subtype"), "CIDFontType2")
-                && !isName(dictionary.get("Subtype"), "CIDFontType0")) {
-                fonts.add(dictionary);
-            }
-            pending.addAll(dictionary.values().values());
-        }
-        return fonts;
     }
 
     /** TrueType programs a non-qualifying font names, directly or through its descendant. */

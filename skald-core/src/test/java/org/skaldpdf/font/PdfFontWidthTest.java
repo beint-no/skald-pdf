@@ -19,6 +19,15 @@ class PdfFontWidthTest {
                     assertEquals(font.glyphRun(text).advance() * size / 1_000f,
                         font.getWidth(text, size), weight + ": " + text);
                 }
+                for (int offset = 0; offset < text.length();) {
+                    var codePoint = text.codePointAt(offset);
+                    var slice = text.substring(offset, offset + Character.charCount(codePoint));
+                    assertEquals(font.getWidth(slice, 10.5f), font.getWidth(codePoint, 10.5f),
+                        weight + ": U+" + Integer.toHexString(codePoint));
+                    assertEquals(font.glyphRun(slice).glyphs()[0], font.glyph(codePoint),
+                        weight + ": glyph U+" + Integer.toHexString(codePoint));
+                    offset += Character.charCount(codePoint);
+                }
             }
         }
     }

@@ -37,6 +37,15 @@ public final class PdfFont {
         return advance * fontSize / 1_000f;
     }
 
+    public float getWidth(int codePoint, float fontSize) {
+        return program.pdfWidth(program.glyph(codePoint)) * fontSize / 1_000f;
+    }
+
+    /** Returns the glyph index mapped to {@code codePoint}, or {@code 0} when unmapped. */
+    public int glyph(int codePoint) {
+        return program.glyph(codePoint);
+    }
+
     public float ascent(float fontSize) {
         var metrics = metrics();
         return metrics.pdfUnit(metrics.ascent()) * fontSize / 1_000f;

@@ -22,35 +22,30 @@ public final class PdfDrawing {
                             Color color, float x, float baseline, float width, TextAlignment alignment,
                             float rotation, float opacity) {
         document.ensureOpen();
-        var run = font.glyphRun(value);
-        var textWidth = run.advance() * fontSize / 1_000f;
+        var textWidth = font.getWidth(value, fontSize);
         var alignedX = switch (alignment) {
             case LEFT, JUSTIFY -> x;
             case CENTER -> x + (width - textWidth) / 2f;
             case RIGHT -> x + width - textWidth;
         };
-        var fontName = page.registerFont(font, run);
-        var colorOperator = rgb(new StringBuilder(28), color).append(" rg\n").toString();
-        var fontOperator = new StringBuilder(24).append('/').append(fontName).append(' ');
-        PdfNumbers.append(fontOperator, fontSize);
-        fontOperator.append(" Tf\n");
-        var matrix = new StringBuilder(40);
-        appendTextMatrix(matrix, alignedX, baseline, rotation);
-        var glyphs = run.glyphs();
-        var glyphHex = new StringBuilder(glyphs.length * 4);
-        for (var glyph : glyphs) {
-            PdfNumbers.appendHex4(glyphHex, glyph);
-        }
-        var isolated = opacity < 1f;
-        if (!isolated) {
-            page.appendGeneratedText(colorOperator, fontOperator.toString(), matrix.toString(), glyphHex.toString(),
-                alignedX, baseline, textWidth, fontSize, rotation == 0);
+        if (!(opacity < 1f)) {
+            page.appendGeneratedText(font, fontSize, color, value, alignedX, baseline, textWidth, rotation);
             return;
         }
-        var operators = new StringBuilder(96 + glyphs.length * 4).append("q\n");
+        var fontName = page.registerFont(font, value);
+        var operators = new StringBuilder(96 + value.length() * 4).append("q\n");
         opacity(operators, page, opacity);
-        operators.append(colorOperator).append("BT\n").append(fontOperator).append(matrix)
-            .append('<').append(glyphHex).append("> Tj\nET\nQ\n");
+        rgb(operators, color).append(" rg\nBT\n/").append(fontName).append(' ');
+        PdfNumbers.append(operators, fontSize);
+        operators.append(" Tf\n");
+        appendTextMatrix(operators, alignedX, baseline, rotation);
+        operators.append('<');
+        for (int offset = 0; offset < value.length();) {
+            var codePoint = value.codePointAt(offset);
+            offset += Character.charCount(codePoint);
+            PdfNumbers.appendHex4(operators, font.glyph(codePoint));
+        }
+        operators.append("> Tj\nET\nQ\n");
         page.append(operators.toString());
     }
 

@@ -109,7 +109,7 @@ final class JpegXlEncoder {
         Objects.requireNonNull(options, "options");
         if (!NativeImages.jpegXlEncodingAvailable())
             throw new IllegalStateException("JPEG XL encoding requires libjxl 0.11+");
-        if (image.alpha() != null || image.jpegXl()) {
+        if (image.hasAlpha() || image.jpegXl()) {
             throw new IllegalArgumentException(
                     "Encode opaque raster/JPEG input; keep PDF alpha as a separate soft mask");
         }

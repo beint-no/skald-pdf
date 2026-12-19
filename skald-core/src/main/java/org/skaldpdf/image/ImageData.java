@@ -5,6 +5,9 @@ import org.skaldpdf.pdf.PdfDocument;
 import org.skaldpdf.pdf.PdfNumbers;
 import org.skaldpdf.pdf.PdfPage;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.util.Objects;
 
 /** Immutable raster image prepared for direct PDF embedding. */
@@ -49,7 +52,7 @@ public final class ImageData implements ImageSource {
             throw new IllegalArgumentException("JPEG XL encoded-size limit exceeded");
         }
         var decoded = JpegXlCodecs.decode(bytes);
-        if (decoded.encoding() != ImageEncoding.RAW || decoded.alpha() != null) {
+        if (decoded.encoding() != ImageEncoding.RAW || decoded.hasAlpha()) {
             throw new IllegalArgumentException("JPEG XL provider must return opaque raster samples");
         }
         return new ImageData(bytes, decoded.width(), decoded.height(), decoded.components());
@@ -181,8 +184,31 @@ public final class ImageData implements ImageSource {
         return samples.clone();
     }
 
+    public int sampleLength() {
+        return samples.length;
+    }
+
+    /** Returns a read-only view of {@link #samples()} without copying the underlying array. */
+    public ByteBuffer sampleBuffer() {
+        return ByteBuffer.wrap(samples).asReadOnlyBuffer();
+    }
+
+    /** Writes {@link #samples()} directly to {@code output} without copying the underlying array. */
+    public void writeSamplesTo(OutputStream output) throws IOException {
+        Objects.requireNonNull(output, "output").write(samples);
+    }
+
+    public boolean hasAlpha() {
+        return alpha != null;
+    }
+
     public byte @Nullable [] alpha() {
         return alpha == null ? null : alpha.clone();
+    }
+
+    /** Returns a read-only view of {@link #alpha()} without copying the underlying array, or {@code null}. */
+    public @Nullable ByteBuffer alphaBuffer() {
+        return alpha == null ? null : ByteBuffer.wrap(alpha).asReadOnlyBuffer();
     }
 
     public int width() {

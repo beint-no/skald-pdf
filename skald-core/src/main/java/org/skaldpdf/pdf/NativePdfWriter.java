@@ -143,7 +143,7 @@ final class NativePdfWriter {
         if (image.jpegXl() && preservedColorComponents > 0) {
             throw new IllegalArgumentException("Experimental JPEG XL replacement does not support ICCBased images");
         }
-        if ((!image.jpeg() && !image.jpegXl()) || image.alpha() != null || image.components() != 1 && image.components() != 3) {
+        if ((!image.jpeg() && !image.jpegXl()) || image.hasAlpha() || image.components() != 1 && image.components() != 3) {
             throw new IllegalArgumentException("Imported image replacements must be opaque DeviceGray/DeviceRGB encoded images");
         }
         if (preservedColorComponents > 0 && image.components() != preservedColorComponents) {
@@ -163,7 +163,7 @@ final class NativePdfWriter {
             : new CosValue.CosName(image.components() == 1 ? "DeviceGray" : "DeviceRGB"));
         values.put("BitsPerComponent", new CosValue.CosNumber("8"));
         values.put("Filter", new CosValue.CosName(image.jpegXl() ? "JXLDecode" : "DCTDecode"));
-        return new CosValue.CosStream(new CosValue.CosDictionary(values), image.samples());
+        return CosValue.CosStream.fromOwned(new CosValue.CosDictionary(values), image.samples());
     }
 
     /** A resampled soft mask: 8-bit DeviceGray, Flate-compressed, other entries kept. */
@@ -177,7 +177,7 @@ final class NativePdfWriter {
         values.put("ColorSpace", new CosValue.CosName("DeviceGray"));
         values.put("BitsPerComponent", new CosValue.CosNumber("8"));
         values.put("Filter", new CosValue.CosName(compression.brotli() ? "BrotliDecode" : "FlateDecode"));
-        return new CosValue.CosStream(new CosValue.CosDictionary(values), compress(mask.samples()));
+        return CosValue.CosStream.fromOwned(new CosValue.CosDictionary(values), compress(mask.samples()));
     }
 
     private ObjectStore buildObjects(PdfDocument document) {
@@ -457,7 +457,7 @@ final class NativePdfWriter {
         if (existing != null) {
             return existing;
         }
-        var alpha = image.alpha();
+        var alpha = image.alphaBuffer();
         var softMask = alpha == null ? null : objects.add(stream(
             format("/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray "
                 + "/BitsPerComponent 8 /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns %d >>",
@@ -474,15 +474,36 @@ final class NativePdfWriter {
         int object;
         requireImageEncoding(image);
         if (image.jpeg() || image.jpegXl()) {
-            object = objects.add(stream(dictionary.toString(), image.samples(), false, image.jpegXl() ? "/JXLDecode" : "/DCTDecode"));
+            var filter = image.jpegXl() ? "/JXLDecode" : "/DCTDecode";
+            if (encryption == null) {
+                object = objects.add(encodedImageStream(dictionary.toString(), image, filter));
+            } else {
+                object = objects.add(stream(dictionary.toString(), image.samples(), false, filter));
+            }
         } else {
             dictionary.append(" /DecodeParms << /Predictor 15 /Colors ").append(image.components())
                 .append(" /BitsPerComponent 8 /Columns ").append(image.width()).append(" >>");
             object = objects.add(stream(dictionary.toString(),
-                pngPredictor(image.samples(), image.width(), image.height(), image.components()), true));
+                pngPredictor(image.sampleBuffer(), image.width(), image.height(), image.components()), true));
         }
         shared.put(image, object);
         return object;
+    }
+
+    private static byte[] encodedImageStream(String dictionary, org.skaldpdf.image.ImageData image, String filter) {
+        var length = image.sampleLength();
+        var header = new StringBuilder("<< ").append(dictionary)
+            .append(" /Filter ").append(filter)
+            .append(" /Length ").append(length).append(" >>\nstream\n");
+        var result = new ByteArrayOutputStream(header.length() + length + 16);
+        try {
+            result.write(ascii(header.toString()));
+            image.writeSamplesTo(result);
+            result.write(ENDSTREAM);
+        } catch (IOException impossible) {
+            throw new AssertionError(impossible);
+        }
+        return result.toByteArray();
     }
 
     private void requireImageEncoding(org.skaldpdf.image.ImageData image) {
@@ -491,26 +512,29 @@ final class NativePdfWriter {
         }
     }
 
-    private static byte[] pngPredictor(byte[] samples, int width, int height, int components) {
+    private static byte[] pngPredictor(ByteBuffer samples, int width, int height, int components) {
         var rowBytes = Math.multiplyExact(width, components);
-        if (samples.length != Math.multiplyExact(rowBytes, height)) {
+        var sampleLength = samples.remaining();
+        if (sampleLength != Math.multiplyExact(rowBytes, height)) {
             throw new IllegalArgumentException("Raster sample length does not match its dimensions");
         }
-        var result = new byte[Math.addExact(samples.length, height)];
+        var result = new byte[Math.addExact(sampleLength, height)];
         var candidates = new byte[5][rowBytes];
+        var currentRow = new byte[rowBytes];
+        var previousRow = new byte[rowBytes];
         for (int row = 0; row < height; row++) {
-            var sourceOffset = row * rowBytes;
+            samples.get(row * rowBytes, currentRow);
             var bestFilter = 0;
             var bestScore = Long.MAX_VALUE;
             for (int filter = 0; filter <= 4; filter++) {
                 var score = 0L;
                 var candidate = candidates[filter];
                 for (int column = 0; column < rowBytes; column++) {
-                    var current = samples[sourceOffset + column] & 0xff;
-                    var left = column >= components ? samples[sourceOffset + column - components] & 0xff : 0;
-                    var up = row > 0 ? samples[sourceOffset - rowBytes + column] & 0xff : 0;
+                    var current = currentRow[column] & 0xff;
+                    var left = column >= components ? currentRow[column - components] & 0xff : 0;
+                    var up = row > 0 ? previousRow[column] & 0xff : 0;
                     var upperLeft = row > 0 && column >= components
-                        ? samples[sourceOffset - rowBytes + column - components] & 0xff : 0;
+                        ? previousRow[column - components] & 0xff : 0;
                     var prediction = switch (filter) {
                         case 0 -> 0;
                         case 1 -> left;
@@ -533,6 +557,9 @@ final class NativePdfWriter {
             var targetOffset = row * (rowBytes + 1);
             result[targetOffset] = (byte) bestFilter;
             System.arraycopy(candidates[bestFilter], 0, result, targetOffset + 1, rowBytes);
+            var swap = previousRow;
+            previousRow = currentRow;
+            currentRow = swap;
         }
         return result;
     }

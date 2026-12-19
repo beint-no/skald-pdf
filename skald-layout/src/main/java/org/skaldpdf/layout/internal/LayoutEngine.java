@@ -27,6 +27,7 @@ import org.skaldpdf.pdf.PdfDocument;
 import org.skaldpdf.pdf.PdfPage;
 
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.function.Function;
 
@@ -48,6 +49,7 @@ public final class LayoutEngine {
     private PdfPage page;
     private float cursorTop;
     private boolean allowPageBreaks = true;
+    private @Nullable IdentityHashMap<Paragraph, ParagraphCache> paragraphCache;
 
     public LayoutEngine(PdfDocument document, PageSize pageSize, float topMargin, float rightMargin,
                         float bottomMargin, float leftMargin) {
@@ -419,6 +421,21 @@ public final class LayoutEngine {
     }
 
     private void renderFlowTable(Table table, TextContext inherited, float x, float availableWidth) {
+        var ownsCache = paragraphCache == null;
+        if (ownsCache) {
+            var expected = table.cells().size() + table.headerCells().size() + table.footerCells().size();
+            paragraphCache = new IdentityHashMap<>(Math.max(16, expected));
+        }
+        try {
+            renderFlowTableBody(table, inherited, x, availableWidth);
+        } finally {
+            if (ownsCache) {
+                paragraphCache = null;
+            }
+        }
+    }
+
+    private void renderFlowTableBody(Table table, TextContext inherited, float x, float availableWidth) {
         var style = table.style();
         if (style.keepTogether()) {
             var estimated = estimate(table, availableWidth, inherited);
@@ -882,24 +899,33 @@ public final class LayoutEngine {
         return height;
     }
 
-    private ParagraphLayout layoutParagraph(Paragraph paragraph, float width, TextContext inherited) {
-        var overflowWrap = paragraph.style().resolvedOverflowWrap(inherited.overflowWrap());
-        var tokens = tokens(paragraph, inherited);
+    private ParagraphLayout layoutParagraph(Paragraph paragraph, float width, TextContext paragraphContext) {
+        var widthBits = Float.floatToIntBits(width);
+        ParagraphCache entry = null;
+        if (paragraphCache != null) {
+            entry = paragraphCache.computeIfAbsent(paragraph, ignored -> new ParagraphCache());
+            if (entry.layout != null && entry.layoutWidthBits == widthBits
+                && paragraphContext.equals(entry.layoutContext)) {
+                return entry.layout;
+            }
+        }
+        var overflowWrap = paragraphContext.overflowWrap();
+        var tokens = tokens(paragraph, paragraphContext);
         var lines = new ArrayList<TextLine>();
         var builder = new LineBuilder();
         for (var token : tokens) {
             if ("\n".equals(token.value())) {
-                lines.add(builder.finish(inherited, true));
+                lines.add(builder.finish(paragraphContext, true));
                 builder = new LineBuilder();
                 continue;
             }
-            var tokenWidth = token.font().getWidth(token.value(), token.fontSize());
+            var tokenWidth = token.width();
             if (!builder.empty() && builder.width() + tokenWidth > width && !token.value().isBlank()) {
-                lines.add(builder.finish(inherited, false));
+                lines.add(builder.finish(paragraphContext, false));
                 builder = new LineBuilder();
             }
             if (overflowWrap == OverflowWrap.ANYWHERE && !token.value().isBlank() && tokenWidth > width) {
-                builder = addByCodePoint(token, width, inherited, lines, builder);
+                builder = addByCodePoint(token, width, paragraphContext, lines, builder);
                 continue;
             }
             if (!builder.empty() || !token.value().isBlank()) {
@@ -907,13 +933,19 @@ public final class LayoutEngine {
             }
         }
         if (!builder.empty() || lines.isEmpty()) {
-            lines.add(builder.finish(inherited, false));
+            lines.add(builder.finish(paragraphContext, false));
         }
         var height = 0f;
         for (var line : lines) {
             height += line.height();
         }
-        return new ParagraphLayout(List.copyOf(lines), height);
+        var result = new ParagraphLayout(List.copyOf(lines), height);
+        if (entry != null) {
+            entry.layoutContext = paragraphContext;
+            entry.layoutWidthBits = widthBits;
+            entry.layout = result;
+        }
+        return result;
     }
 
     private static LineBuilder addByCodePoint(ResolvedText token, float width, TextContext inherited,
@@ -924,12 +956,11 @@ public final class LayoutEngine {
         for (int offset = 0; offset < value.length();) {
             var codePoint = value.codePointAt(offset);
             var charCount = Character.charCount(codePoint);
-            var character = value.substring(offset, offset + charCount);
-            var characterWidth = token.font().getWidth(character, token.fontSize());
+            var characterWidth = token.font().getWidth(codePoint, token.fontSize());
             if ((!builder.empty() || offset > sliceStart) && builder.width() + sliceWidth + characterWidth > width) {
                 if (offset > sliceStart) {
                     var slice = value.substring(sliceStart, offset);
-                    builder.add(new ResolvedText(slice, token.font(), token.fontSize(), token.color()), sliceWidth);
+                    builder.add(new ResolvedText(slice, token.font(), token.fontSize(), token.color(), sliceWidth), sliceWidth);
                 }
                 lines.add(builder.finish(inherited, false));
                 builder = new LineBuilder();
@@ -941,13 +972,19 @@ public final class LayoutEngine {
         }
         if (sliceStart < value.length()) {
             var slice = value.substring(sliceStart);
-            builder.add(new ResolvedText(slice, token.font(), token.fontSize(), token.color()), sliceWidth);
+            builder.add(new ResolvedText(slice, token.font(), token.fontSize(), token.color(), sliceWidth), sliceWidth);
         }
         return builder;
     }
 
-    private List<ResolvedText> tokens(Paragraph paragraph, TextContext inherited) {
-        var paragraphContext = resolveTextContext(paragraph.style(), inherited);
+    private List<ResolvedText> tokens(Paragraph paragraph, TextContext paragraphContext) {
+        ParagraphCache entry = null;
+        if (paragraphCache != null) {
+            entry = paragraphCache.computeIfAbsent(paragraph, ignored -> new ParagraphCache());
+            if (entry.tokens != null && paragraphContext.equals(entry.tokensContext)) {
+                return entry.tokens;
+            }
+        }
         var result = new ArrayList<ResolvedText>();
         for (var run : paragraph.textRuns()) {
             var context = resolveTextContext(run.style(), paragraphContext);
@@ -963,14 +1000,14 @@ public final class LayoutEngine {
                         offset++;
                     }
                     flushToken(result, current, tokenFont, context);
-                    result.add(new ResolvedText("\n", context.font(), context.fontSize(), context.color()));
+                    result.add(new ResolvedText("\n", context.font(), context.fontSize(), context.color(), 0f));
                     whitespace = false;
                     tokenFont = context.font();
                     continue;
                 }
                 if (codePoint == '\n') {
                     flushToken(result, current, tokenFont, context);
-                    result.add(new ResolvedText("\n", context.font(), context.fontSize(), context.color()));
+                    result.add(new ResolvedText("\n", context.font(), context.fontSize(), context.color(), 0f));
                     whitespace = false;
                     tokenFont = context.font();
                     continue;
@@ -992,12 +1029,18 @@ public final class LayoutEngine {
             }
             flushToken(result, current, tokenFont, context);
         }
+        if (entry != null) {
+            entry.tokensContext = paragraphContext;
+            entry.tokens = result;
+        }
         return result;
     }
 
     private static void flushToken(List<ResolvedText> target, StringBuilder value, PdfFont font, TextContext context) {
         if (value.length() > 0) {
-            target.add(new ResolvedText(value.toString(), font, context.fontSize(), context.color()));
+            var text = value.toString();
+            target.add(new ResolvedText(text, font, context.fontSize(), context.color(),
+                font.getWidth(text, context.fontSize())));
             value.setLength(0);
         }
     }
@@ -1300,14 +1343,14 @@ public final class LayoutEngine {
             if (child instanceof Paragraph paragraph) {
                 var paragraphContext = resolveTextContext(paragraph.style(), context);
                 var anywhere = paragraphContext.overflowWrap() == OverflowWrap.ANYWHERE;
-                for (var token : tokens(paragraph, context)) {
+                for (var token : tokens(paragraph, paragraphContext)) {
                     if ("\n".equals(token.value()) || token.value().isBlank()) {
                         continue;
                     }
                     if (anywhere) {
                         content = Math.max(content, maxCodePointWidth(token));
                     } else {
-                        content = Math.max(content, token.font().getWidth(token.value(), token.fontSize()));
+                        content = Math.max(content, token.width());
                     }
                 }
             }
@@ -1321,8 +1364,7 @@ public final class LayoutEngine {
         for (int offset = 0; offset < value.length();) {
             var codePoint = value.codePointAt(offset);
             var charCount = Character.charCount(codePoint);
-            var character = value.substring(offset, offset + charCount);
-            max = Math.max(max, token.font().getWidth(character, token.fontSize()));
+            max = Math.max(max, token.font().getWidth(codePoint, token.fontSize()));
             offset += charCount;
         }
         return max;
@@ -1489,7 +1531,15 @@ public final class LayoutEngine {
         }
     }
 
-    private record ResolvedText(String value, PdfFont font, float fontSize, Color color) {
+    private record ResolvedText(String value, PdfFont font, float fontSize, Color color, float width) {
+    }
+
+    private static final class ParagraphCache {
+        @Nullable TextContext tokensContext;
+        @Nullable List<ResolvedText> tokens;
+        @Nullable TextContext layoutContext;
+        int layoutWidthBits;
+        @Nullable ParagraphLayout layout;
     }
 
     private record TextFragment(String value, PdfFont font, float fontSize, Color color, float width) {
