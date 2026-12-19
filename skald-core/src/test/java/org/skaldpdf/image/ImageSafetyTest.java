@@ -3,6 +3,13 @@ package org.skaldpdf.image;
 import org.junit.jupiter.api.Test;
 import org.skaldpdf.codec.RasterImages;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.ReadOnlyBufferException;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,5 +50,28 @@ class ImageSafetyTest {
         bytes[0] = (byte) 0xff;
         bytes[1] = (byte) 0xd8;
         assertThrows(IllegalArgumentException.class, () -> RasterImages.decode(bytes));
+    }
+
+    @Test
+    void readOnlyImageViewsMatchSamplesWithoutExposingMutableBackingArrays() throws Exception {
+        var rgb = new byte[] {10, 20, 30, 40, 50, 60};
+        var alpha = new byte[] {100, (byte) 200};
+        var opaque = ImageData.fromRgb(2, 1, rgb);
+        var translucent = ImageData.fromRgb(2, 1, rgb, alpha);
+
+        assertFalse(opaque.hasAlpha());
+        assertNull(opaque.alphaBuffer());
+        assertEquals(rgb.length, opaque.sampleLength());
+        assertTrue(opaque.sampleBuffer().isReadOnly());
+        assertThrows(ReadOnlyBufferException.class, () -> opaque.sampleBuffer().put(0, (byte) 99));
+
+        assertTrue(translucent.hasAlpha());
+        assertTrue(translucent.alphaBuffer().isReadOnly());
+        assertThrows(ReadOnlyBufferException.class, () -> translucent.alphaBuffer().put(0, (byte) 99));
+        var written = new ByteArrayOutputStream();
+        translucent.writeSamplesTo(written);
+        assertArrayEquals(rgb, written.toByteArray());
+        assertEquals(100, translucent.alphaBuffer().get(0) & 0xff);
+        assertEquals(200, translucent.alphaBuffer().get(1) & 0xff);
     }
 }

@@ -1,5 +1,6 @@
 package org.skaldpdf.sign.internal;
 
+import org.jspecify.annotations.Nullable;
 import org.skaldpdf.sign.SigningKey;
 
 import java.nio.charset.StandardCharsets;
@@ -89,7 +90,7 @@ public final class SignaturePlaceholder {
      * Writes the concrete ByteRange <em>first</em> (those digits are inside the
      * signed region), hashes the ranges, then fills {@code /Contents}.
      */
-    public byte[] seal(byte[] pdf, SigningKey key, Instant signingTime) {
+    public byte[] seal(byte[] pdf, SigningKey key, @Nullable Instant signingTime) {
         var signed = Arrays.copyOf(pdf, pdf.length);
         writeNumber(signed, firstLengthOffset, contentsOpen);
         writeNumber(signed, firstLengthOffset + 11, contentsClose + 1);

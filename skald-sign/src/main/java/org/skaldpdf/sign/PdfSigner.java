@@ -1,5 +1,6 @@
 package org.skaldpdf.sign;
 
+import org.jspecify.annotations.Nullable;
 import org.skaldpdf.pdf.IncrementalUpdate;
 import org.skaldpdf.pdf.PdfDocument;
 import org.skaldpdf.pdf.PdfReader;
@@ -41,7 +42,7 @@ public final class PdfSigner {
      *                    deterministic test output
      */
     public static byte[] sign(byte[] pdf, SigningKey key, SignatureField field,
-                             @org.jspecify.annotations.Nullable Instant signingTime) {
+                              @Nullable Instant signingTime) {
         Objects.requireNonNull(pdf, "pdf");
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(field, "field");
@@ -56,7 +57,7 @@ public final class PdfSigner {
         return sealPrepared(pdf, key, null);
     }
 
-    public static byte[] sealPrepared(byte[] pdf, SigningKey key, Instant signingTime) {
+    public static byte[] sealPrepared(byte[] pdf, SigningKey key, @Nullable Instant signingTime) {
         Objects.requireNonNull(pdf, "pdf");
         Objects.requireNonNull(key, "key");
         return SignaturePlaceholder.findUnsigned(pdf).seal(pdf, key, signingTime);

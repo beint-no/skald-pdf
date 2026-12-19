@@ -8,6 +8,7 @@ import org.skaldpdf.geom.Rectangle;
 import org.skaldpdf.image.ImageData;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -33,7 +34,10 @@ public final class PdfPage {
     private boolean generatedTextOpen;
     private boolean generatedTextArrayOpen;
     private String generatedTextColor = "";
+    private @Nullable Color generatedTextColorValue;
     private String generatedTextFont = "";
+    private @Nullable PdfFont generatedTextPdfFont;
+    private float generatedTextFontOperatorSize;
     private float generatedTextEndX;
     private float generatedTextBaseline;
     private float generatedTextFontSize;
@@ -122,16 +126,19 @@ public final class PdfPage {
             content.append(colorOperator).append("BT\n");
             generatedTextOpen = true;
             generatedTextColor = colorOperator;
+            generatedTextColorValue = null;
         } else if (!generatedTextColor.equals(colorOperator)) {
             closeGeneratedText();
             content.append(colorOperator).append("BT\n");
             generatedTextOpen = true;
             generatedTextColor = colorOperator;
+            generatedTextColorValue = null;
         }
         if (!generatedTextFont.equals(fontOperator)) {
             closeGeneratedTextArray();
             content.append(fontOperator);
             generatedTextFont = fontOperator;
+            generatedTextPdfFont = null;
         }
         if (horizontal && generatedTextArrayOpen
             && Float.floatToIntBits(generatedTextBaseline) == Float.floatToIntBits(baseline)
@@ -157,13 +164,92 @@ public final class PdfPage {
         generatedTextFontSize = fontSize;
     }
 
+    /**
+     * Appends one independently positioned generated text run directly to the
+     * content stream, registering font glyph usage and sharing legal PDF text
+     * and graphics state with adjacent runs without intermediate array or
+     * operator allocations.
+     */
+    public void appendGeneratedText(PdfFont font, float fontSize, Color color, String text,
+                                    float x, float baseline, float advance, float rotation) {
+        document.ensureOpen();
+        writeRotationMatrixIfNeeded();
+        var fontName = fonts.computeIfAbsent(font, ignored -> uniqueResourceName("SkF", fonts.size() + 1));
+        var usage = fontUsage.computeIfAbsent(font, ignored -> new FontUsage());
+        if (!generatedTextOpen || !color.equals(generatedTextColorValue)) {
+            var colorOperator = formatRgbFill(color);
+            if (!generatedTextOpen) {
+                content.append(colorOperator).append("BT\n");
+                generatedTextOpen = true;
+                generatedTextColor = colorOperator;
+            } else if (!generatedTextColor.equals(colorOperator)) {
+                closeGeneratedText();
+                content.append(colorOperator).append("BT\n");
+                generatedTextOpen = true;
+                generatedTextColor = colorOperator;
+            }
+            generatedTextColorValue = color;
+        }
+        if (font != generatedTextPdfFont
+            || Float.floatToIntBits(fontSize) != Float.floatToIntBits(generatedTextFontOperatorSize)) {
+            var fontOperator = formatFontOperator(fontName, fontSize);
+            if (!generatedTextFont.equals(fontOperator)) {
+                closeGeneratedTextArray();
+                content.append(fontOperator);
+                generatedTextFont = fontOperator;
+            }
+            generatedTextPdfFont = font;
+            generatedTextFontOperatorSize = fontSize;
+        }
+        var horizontal = rotation == 0f;
+        if (horizontal && generatedTextArrayOpen
+            && Float.floatToIntBits(generatedTextBaseline) == Float.floatToIntBits(baseline)
+            && Float.floatToIntBits(generatedTextFontSize) == Float.floatToIntBits(fontSize)) {
+            var adjustment = (generatedTextEndX - x) * 1_000f / fontSize;
+            if (adjustment != 0f) {
+                content.append(' ');
+                PdfNumbers.append(content, adjustment);
+            }
+            content.append(" <");
+            appendGlyphHex(font, usage, text, content);
+            content.append('>');
+        } else {
+            closeGeneratedTextArray();
+            appendTextMatrix(content, x, baseline, rotation);
+            if (horizontal) {
+                content.append("[<");
+                appendGlyphHex(font, usage, text, content);
+                content.append('>');
+                generatedTextArrayOpen = true;
+            } else {
+                content.append('<');
+                appendGlyphHex(font, usage, text, content);
+                content.append("> Tj\n");
+            }
+        }
+        generatedTextEndX = x + advance;
+        generatedTextBaseline = baseline;
+        generatedTextFontSize = fontSize;
+    }
+
     public String registerFont(PdfFont font, PdfFont.GlyphRun run) {
         var name = fonts.computeIfAbsent(font, ignored -> uniqueResourceName("SkF", fonts.size() + 1));
         var usage = fontUsage.computeIfAbsent(font, ignored -> new FontUsage());
         var glyphs = run.glyphs();
         var codePoints = run.codePoints();
         for (int index = 0; index < glyphs.length; index++) {
-            usage.unicodeByGlyph.putIfAbsent(glyphs[index], codePoints[index]);
+            usage.record(glyphs[index], codePoints[index]);
+        }
+        return name;
+    }
+
+    public String registerFont(PdfFont font, String text) {
+        var name = fonts.computeIfAbsent(font, ignored -> uniqueResourceName("SkF", fonts.size() + 1));
+        var usage = fontUsage.computeIfAbsent(font, ignored -> new FontUsage());
+        for (int offset = 0; offset < text.length();) {
+            var codePoint = text.codePointAt(offset);
+            offset += Character.charCount(codePoint);
+            usage.record(font.glyph(codePoint), codePoint);
         }
         return name;
     }
@@ -270,13 +356,66 @@ public final class PdfPage {
         rotationMatrixWritten = true;
     }
 
+    private static String formatRgbFill(Color color) {
+        var operators = new StringBuilder(28);
+        PdfNumbers.append(operators, color.red());
+        operators.append(' ');
+        PdfNumbers.append(operators, color.green());
+        operators.append(' ');
+        PdfNumbers.append(operators, color.blue());
+        return operators.append(" rg\n").toString();
+    }
+
+    private static String formatFontOperator(String fontName, float fontSize) {
+        var operators = new StringBuilder(24).append('/').append(fontName).append(' ');
+        PdfNumbers.append(operators, fontSize);
+        return operators.append(" Tf\n").toString();
+    }
+
+    private static void appendTextMatrix(StringBuilder operators, float x, float baseline, float rotation) {
+        if (rotation == 0f) {
+            operators.append("1 0 0 1 ");
+            PdfNumbers.append(operators, x);
+            operators.append(' ');
+            PdfNumbers.append(operators, baseline);
+            operators.append(" Tm\n");
+        } else {
+            var cosine = (float) Math.cos(rotation);
+            var sine = (float) Math.sin(rotation);
+            PdfNumbers.append(operators, cosine);
+            operators.append(' ');
+            PdfNumbers.append(operators, sine);
+            operators.append(' ');
+            PdfNumbers.append(operators, -sine);
+            operators.append(' ');
+            PdfNumbers.append(operators, cosine);
+            operators.append(' ');
+            PdfNumbers.append(operators, x);
+            operators.append(' ');
+            PdfNumbers.append(operators, baseline);
+            operators.append(" Tm\n");
+        }
+    }
+
+    private static void appendGlyphHex(PdfFont font, FontUsage usage, String text, StringBuilder target) {
+        for (int offset = 0; offset < text.length();) {
+            var codePoint = text.codePointAt(offset);
+            offset += Character.charCount(codePoint);
+            var glyph = font.glyph(codePoint);
+            usage.record(glyph, codePoint);
+            PdfNumbers.appendHex4(target, glyph);
+        }
+    }
+
     private void closeGeneratedText() {
         if (generatedTextOpen) {
             closeGeneratedTextArray();
             content.append("ET\n");
             generatedTextOpen = false;
             generatedTextColor = "";
+            generatedTextColorValue = null;
             generatedTextFont = "";
+            generatedTextPdfFont = null;
         }
     }
 
@@ -290,6 +429,14 @@ public final class PdfPage {
     static final class FontUsage {
         // Every used glyph is a key, so the key set doubles as the glyph set.
         private final Map<Integer, Integer> unicodeByGlyph = new LinkedHashMap<>();
+        private final BitSet seenGlyphs = new BitSet();
+
+        void record(int glyph, int codePoint) {
+            if (!seenGlyphs.get(glyph)) {
+                seenGlyphs.set(glyph);
+                unicodeByGlyph.putIfAbsent(glyph, codePoint);
+            }
+        }
 
         Map<Integer, Integer> unicodeByGlyph() {
             return Collections.unmodifiableMap(unicodeByGlyph);

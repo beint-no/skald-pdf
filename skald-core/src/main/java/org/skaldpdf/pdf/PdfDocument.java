@@ -323,7 +323,7 @@ public final class PdfDocument implements AutoCloseable {
         if (!embedded.softMaskResampled()) {
             throw new IllegalArgumentException("The image's soft mask is not resampled");
         }
-        if (softMask.jpeg() || softMask.alpha() != null || softMask.components() != 1
+        if (softMask.jpeg() || softMask.hasAlpha() || softMask.components() != 1
             || softMask.width() != image.width() || softMask.height() != image.height()) {
             throw new IllegalArgumentException("A soft mask replacement must be gray samples of the image's size");
         }

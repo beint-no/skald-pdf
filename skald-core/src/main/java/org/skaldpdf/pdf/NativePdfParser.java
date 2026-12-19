@@ -56,6 +56,7 @@ final class NativePdfParser {
         "pdfaid:", "pdfxid:", "pdfuaid:", "pdfeid:", "pdfvtid:",
         "pdfa/ns/id", "pdfx/ns/id", "pdfua/ns/id", "pdfe/ns/id", "pdfvt/ns/id"
     );
+    private static final List<String> FONT_PROGRAM_KEYS = List.of("FontFile", "FontFile2", "FontFile3");
 
     private final byte[] source;
     private final String headerVersion;
@@ -73,6 +74,8 @@ final class NativePdfParser {
     private java.util.IdentityHashMap<CosStream, Integer> maskUses;
     private ImagePlacements imagePlacements;
     private FontGlyphUsage.Usage fontUsage;
+    private @Nullable DocumentGraph documentGraph;
+    private @Nullable Set<CanonicalRewriteConstraint> canonicalRewriteConstraints;
 
     NativePdfParser(byte[] source) {
         this(source, true);
@@ -244,29 +247,9 @@ final class NativePdfParser {
     }
 
     boolean usesBrotli() {
-        var references = new HashSet<CosReference>();
-        var direct = java.util.Collections.newSetFromMap(new IdentityHashMap<CosValue, Boolean>());
-        var pending = new ArrayDeque<CosValue>();
-        pending.add(trailer);
-        while (!pending.isEmpty()) {
-            var value = pending.removeLast();
-            if (value instanceof CosReference reference) {
-                if (references.add(reference)) {
-                    pending.add(resolve(reference));
-                }
-            } else if (direct.add(value)) {
-                if (value instanceof CosArray array) {
-                    pending.addAll(array.values());
-                } else {
-                    var dictionary = value instanceof CosStream stream ? stream.dictionary()
-                        : value instanceof CosDictionary item ? item : null;
-                    if (dictionary != null) {
-                        if (value instanceof CosStream && filterNames(dictionary.get("Filter")).contains("BrotliDecode")) {
-                            return true;
-                        }
-                        pending.addAll(dictionary.values().values());
-                    }
-                }
+        for (var stream : documentGraph().streams()) {
+            if (filterNames(stream.dictionary().get("Filter")).contains("BrotliDecode")) {
+                return true;
             }
         }
         return false;
@@ -277,25 +260,28 @@ final class NativePdfParser {
     }
 
     Set<CanonicalRewriteConstraint> canonicalRewriteConstraints() {
-        var constraints = EnumSet.noneOf(CanonicalRewriteConstraint.class);
-        if (isLinearized()) {
-            constraints.add(CanonicalRewriteConstraint.LINEARIZATION);
+        if (canonicalRewriteConstraints == null) {
+            var constraints = EnumSet.noneOf(CanonicalRewriteConstraint.class);
+            if (isLinearized()) {
+                constraints.add(CanonicalRewriteConstraint.LINEARIZATION);
+            }
+            if (hasPreviousRevision) {
+                constraints.add(CanonicalRewriteConstraint.INCREMENTAL_HISTORY);
+            }
+            if (hasConformanceProfile()) {
+                constraints.add(CanonicalRewriteConstraint.CONFORMANCE_PROFILE);
+            }
+            if (hasSignatureDictionary()) {
+                constraints.add(CanonicalRewriteConstraint.DIGITAL_SIGNATURE);
+            }
+            // A declared profile alone may be waived by the optimizer, so it still needs the stream check.
+            if ((constraints.isEmpty() || constraints.equals(EnumSet.of(CanonicalRewriteConstraint.CONFORMANCE_PROFILE)))
+                && hasMalformedCompressedStream()) {
+                constraints.add(CanonicalRewriteConstraint.MALFORMED_STREAM);
+            }
+            canonicalRewriteConstraints = Set.copyOf(constraints);
         }
-        if (hasPreviousRevision) {
-            constraints.add(CanonicalRewriteConstraint.INCREMENTAL_HISTORY);
-        }
-        if (hasConformanceProfile()) {
-            constraints.add(CanonicalRewriteConstraint.CONFORMANCE_PROFILE);
-        }
-        if (hasSignatureDictionary()) {
-            constraints.add(CanonicalRewriteConstraint.DIGITAL_SIGNATURE);
-        }
-        // A declared profile alone may be waived by the optimizer, so it still needs the stream check.
-        if ((constraints.isEmpty() || constraints.equals(EnumSet.of(CanonicalRewriteConstraint.CONFORMANCE_PROFILE)))
-            && hasMalformedCompressedStream()) {
-            constraints.add(CanonicalRewriteConstraint.MALFORMED_STREAM);
-        }
-        return Set.copyOf(constraints);
+        return canonicalRewriteConstraints;
     }
 
     int maximumObjectNumber() {
@@ -375,7 +361,7 @@ final class NativePdfParser {
         var values = new LinkedHashMap<String, CosValue>(dictionary.values());
         values.remove("Length");
         values.put("Filter", new CosName("FlateDecode"));
-        return new CosStream(new CosDictionary(values), encoded);
+        return CosStream.fromOwned(new CosDictionary(values), encoded);
     }
 
     /** Placement analysis of every page, computed once per parsed document. */
@@ -498,7 +484,7 @@ final class NativePdfParser {
         values.remove("Length");
         values.put("Filter", new CosName("FlateDecode"));
         values.put("Length1", new CosNumber(Integer.toString(stripped.length)));
-        return new CosStream(new CosDictionary(values), encoded);
+        return CosStream.fromOwned(new CosDictionary(values), encoded);
     }
 
     CosStream compressStreamLosslessly(CosStream stream, int compressionLevel) {
@@ -516,19 +502,19 @@ final class NativePdfParser {
         if (!flate && !identityDecodeParameters(dictionary.get("DecodeParms"))) {
             return stream;
         }
-        var original = stream.encodedBytes();
-        if (original.length < 256) {
+        var originalLength = stream.encodedLength();
+        if (originalLength < 256) {
             return stream;
         }
-        if (flate && deflateLevelHint(original) == 3) {
+        if (flate && stream.deflateLevelHint() == 3) {
             return stream;
         }
         byte[] decoded;
         try {
-            decoded = unfiltered ? original : switch (filters.getFirst()) {
-                case "FlateDecode", "Fl" -> inflate(original, "stream recompression");
-                case "ASCIIHexDecode", "AHx" -> asciiHex(original, "stream recompression");
-                case "ASCII85Decode", "A85" -> ascii85(original, "stream recompression");
+            decoded = unfiltered ? stream.encodedBytes() : switch (filters.getFirst()) {
+                case "FlateDecode", "Fl" -> inflate(stream, "stream recompression");
+                case "ASCIIHexDecode", "AHx" -> asciiHex(stream.encodedBytes(), "stream recompression");
+                case "ASCII85Decode", "A85" -> ascii85(stream.encodedBytes(), "stream recompression");
                 default -> throw new AssertionError("Filtered stream was not screened");
             };
         } catch (RuntimeException malformed) {
@@ -538,17 +524,17 @@ final class NativePdfParser {
         // graphics often shrink a third at level 9 compared with the default producers write,
         // and a sample of the start (often blank margin) does not predict that.
         var compressed = deflate(decoded, compressionLevel);
-        if (compressed.length + 64 >= original.length
+        if (compressed.length + 64 >= originalLength
             || !Arrays.equals(decoded, inflate(compressed, "stream recompression verification"))) {
             return stream;
         }
         if (flate) {
-            return new CosStream(dictionary, compressed);
+            return CosStream.fromOwned(dictionary, compressed);
         }
         var values = new LinkedHashMap<String, CosValue>(dictionary.values());
         values.put("Filter", new CosName("FlateDecode"));
         values.remove("DecodeParms");
-        return new CosStream(new CosDictionary(values), compressed);
+        return CosStream.fromOwned(new CosDictionary(values), compressed);
     }
 
     CosStream compressStreamLosslessly(CosStream stream, Compression compression) {
@@ -560,8 +546,8 @@ final class NativePdfParser {
             return stream;
         }
         var filters = filterNames(dictionary.get("Filter"));
-        var original = stream.encodedBytes();
-        if (filters.size() > 1 || original.length < 256) {
+        var originalLength = stream.encodedLength();
+        if (filters.size() > 1 || originalLength < 256) {
             return stream;
         }
         var filter = filters.isEmpty() ? "" : filters.getFirst();
@@ -575,17 +561,17 @@ final class NativePdfParser {
         byte[] decoded;
         try {
             decoded = switch (filter) {
-                case "FlateDecode", "Fl" -> inflate(original, "Brotli recompression");
-                case "BrotliDecode" -> BrotliCodecs.decode(original, MAXIMUM_DECODED_STRUCTURAL_BYTES);
-                case "ASCIIHexDecode", "AHx" -> asciiHex(original, "Brotli recompression");
-                case "ASCII85Decode", "A85" -> ascii85(original, "Brotli recompression");
-                default -> original;
+                case "FlateDecode", "Fl" -> inflate(stream, "Brotli recompression");
+                case "BrotliDecode" -> BrotliCodecs.decode(stream.encodedBytes(), MAXIMUM_DECODED_STRUCTURAL_BYTES);
+                case "ASCIIHexDecode", "AHx" -> asciiHex(stream.encodedBytes(), "Brotli recompression");
+                case "ASCII85Decode", "A85" -> ascii85(stream.encodedBytes(), "Brotli recompression");
+                default -> stream.encodedBytes();
             };
         } catch (RuntimeException malformed) {
             return stream;
         }
         var compressed = compression.brotliEncode(decoded);
-        if (compressed.length + 64 >= original.length) {
+        if (compressed.length + 64 >= originalLength) {
             return stream;
         }
         require(Arrays.equals(decoded, BrotliCodecs.decode(compressed, MAXIMUM_DECODED_STRUCTURAL_BYTES)),
@@ -595,16 +581,7 @@ final class NativePdfParser {
         if (!predicted) {
             values.remove("DecodeParms");
         }
-        return new CosStream(new CosDictionary(values), compressed);
-    }
-
-    private static int deflateLevelHint(byte[] encoded) {
-        if (encoded.length < 2) {
-            return -1;
-        }
-        var cmf = encoded[0] & 0xff;
-        var flg = encoded[1] & 0xff;
-        return (cmf & 0x0f) == 8 && ((cmf << 8) | flg) % 31 == 0 ? flg >>> 6 : -1;
+        return CosStream.fromOwned(new CosDictionary(values), compressed);
     }
 
     private boolean identityDecodeParameters(CosValue value) {
@@ -957,16 +934,31 @@ final class NativePdfParser {
     }
 
     Set<CosReference> fontProgramReferences() {
-        return fontProgramReferences(Set.of("FontFile", "FontFile2", "FontFile3"));
+        return documentGraph().fontProgramReferences();
     }
 
     /** Embedded TrueType programs: {@code /FontFile2} of every reachable font descriptor. */
     Set<CosReference> trueTypeFontProgramReferences() {
-        return fontProgramReferences(Set.of("FontFile2"));
+        return documentGraph().trueTypeFontProgramReferences();
     }
 
-    private Set<CosReference> fontProgramReferences(Set<String> keys) {
-        var result = new LinkedHashSet<CosReference>();
+    List<CosDictionary> documentFonts() {
+        return documentGraph().documentFonts();
+    }
+
+    private DocumentGraph documentGraph() {
+        if (documentGraph == null) {
+            documentGraph = scanDocumentGraph(false);
+        }
+        return documentGraph;
+    }
+
+    private @Nullable DocumentGraph scanDocumentGraph(boolean stopOnSignature) {
+        var fontPrograms = new LinkedHashSet<CosReference>();
+        var trueTypePrograms = new LinkedHashSet<CosReference>();
+        var fonts = new ArrayList<CosDictionary>();
+        var streams = new ArrayList<CosStream>();
+        var hasSignature = false;
         var references = new HashSet<CosReference>();
         var direct = java.util.Collections.newSetFromMap(new IdentityHashMap<CosValue, Boolean>());
         var pending = new ArrayDeque<CosValue>();
@@ -991,17 +983,35 @@ final class NativePdfParser {
             if (dictionary == null) {
                 continue;
             }
+            if (isName(dictionary.get("Type"), "Sig") || isName(dictionary.get("FT"), "Sig")
+                || dictionary.get("ByteRange") != null) {
+                if (stopOnSignature) {
+                    return null;
+                }
+                hasSignature = true;
+            }
+            if (value instanceof CosStream stream) {
+                streams.add(stream);
+            }
             if (isName(dictionary.get("Type"), "FontDescriptor")) {
-                for (var key : keys) {
+                for (var key : FONT_PROGRAM_KEYS) {
                     if (dictionary.get(key) instanceof CosReference reference
                         && resolve(reference) instanceof CosStream) {
-                        result.add(reference);
+                        fontPrograms.add(reference);
+                        if (key.equals("FontFile2")) {
+                            trueTypePrograms.add(reference);
+                        }
                     }
                 }
             }
+            if (isName(dictionary.get("Type"), "Font") && !isName(dictionary.get("Subtype"), "CIDFontType2")
+                && !isName(dictionary.get("Subtype"), "CIDFontType0")) {
+                fonts.add(dictionary);
+            }
             pending.addAll(dictionary.values().values());
         }
-        return Set.copyOf(result);
+        return new DocumentGraph(hasSignature, Set.copyOf(fontPrograms), Set.copyOf(trueTypePrograms),
+            List.copyOf(fonts), List.copyOf(streams));
     }
 
     boolean safeToDeduplicateFontProgram(CosStream stream) {
@@ -1336,7 +1346,7 @@ final class NativePdfParser {
                 cursor.position(end);
                 cursor.expectKeyword("endstream");
             }
-            value = new CosStream(dictionary, bytes);
+            value = CosStream.fromOwned(dictionary, bytes);
         }
         if (decryption != null) {
             value = decryption.decrypt(value, object, generation);
@@ -1421,9 +1431,16 @@ final class NativePdfParser {
     }
 
     private byte[] decodeFilters(CosStream stream, String description, boolean allowJpeg) {
-        var result = stream.encodedBytes();
         var filters = filterNames(stream.dictionary().get("Filter"));
         require(filters.size() <= MAXIMUM_DEPTH, "Too many stream filters in " + description);
+        if (filters.isEmpty()) {
+            return stream.encodedBytes();
+        }
+        if (filters.size() == 1 && isFlateFilter(filters.getFirst())) {
+            var parameters = filterParameters(stream.dictionary().get("DecodeParms"), 0, 1);
+            return applyPredictor(inflate(stream, description), parameters, description);
+        }
+        var result = stream.encodedBytes();
         for (var index = 0; index < filters.size(); index++) {
             var filter = filters.get(index);
             var parameters = filterParameters(stream.dictionary().get("DecodeParms"), index, filters.size());
@@ -1478,10 +1495,34 @@ final class NativePdfParser {
         return output.toByteArray();
     }
 
+    private byte[] inflate(CosStream stream, String description) {
+        var output = new ByteArrayOutputStream(Math.min(stream.encodedLength() * 2, 1_048_576));
+        inflate(stream, description, output);
+        return output.toByteArray();
+    }
+
     private void inflate(byte[] encoded, String description, @Nullable ByteArrayOutputStream output) {
         var inflater = new Inflater();
         try {
             inflater.setInput(encoded);
+            drainInflater(inflater, description, output);
+        } finally {
+            inflater.end();
+        }
+    }
+
+    private void inflate(CosStream stream, String description, @Nullable ByteArrayOutputStream output) {
+        var inflater = new Inflater();
+        try {
+            stream.setInflaterInput(inflater);
+            drainInflater(inflater, description, output);
+        } finally {
+            inflater.end();
+        }
+    }
+
+    private void drainInflater(Inflater inflater, String description, @Nullable ByteArrayOutputStream output) {
+        try {
             var buffer = new byte[8192];
             var total = 0;
             while (!inflater.finished()) {
@@ -1504,40 +1545,14 @@ final class NativePdfParser {
             require(inflater.getRemaining() == 0, description + " has trailing Flate data");
         } catch (DataFormatException exception) {
             throw new IllegalArgumentException("Unable to inflate " + description, exception);
-        } finally {
-            inflater.end();
         }
     }
 
     private boolean hasMalformedCompressedStream() {
-        var references = new HashSet<CosReference>();
-        var direct = java.util.Collections.newSetFromMap(new IdentityHashMap<CosValue, Boolean>());
-        var pending = new ArrayDeque<CosValue>();
-        pending.add(trailer);
-        while (!pending.isEmpty()) {
-            var value = pending.removeLast();
-            if (value instanceof CosReference reference) {
-                if (references.add(reference)) {
-                    pending.add(resolve(reference));
-                }
-                continue;
-            }
-            if (!direct.add(value)) {
-                continue;
-            }
-            if (value instanceof CosArray array) {
-                pending.addAll(array.values());
-                continue;
-            }
-            var dictionary = value instanceof CosStream stream ? stream.dictionary()
-                : value instanceof CosDictionary candidate ? candidate : null;
-            if (dictionary == null) {
-                continue;
-            }
-            if (value instanceof CosStream stream && !validCompressionEncoding(stream)) {
+        for (var stream : documentGraph().streams()) {
+            if (!validCompressionEncoding(stream)) {
                 return true;
             }
-            pending.addAll(dictionary.values().values());
         }
         return false;
     }
@@ -1546,6 +1561,14 @@ final class NativePdfParser {
         var filters = filterNames(stream.dictionary().get("Filter"));
         if (filters.stream().noneMatch(NativePdfParser::losslessCompressionFilter)) {
             return true;
+        }
+        if (filters.size() == 1 && isFlateFilter(filters.getFirst())) {
+            try {
+                inflate(stream, "Flate preflight", null);
+                return true;
+            } catch (RuntimeException malformed) {
+                return false;
+            }
         }
         var data = stream.encodedBytes();
         try {
@@ -1948,36 +1971,14 @@ final class NativePdfParser {
     }
 
     private boolean hasSignatureDictionary() {
-        var references = new HashSet<CosReference>();
-        var direct = java.util.Collections.newSetFromMap(new IdentityHashMap<CosValue, Boolean>());
-        var pending = new ArrayDeque<CosValue>();
-        pending.add(trailer);
-        while (!pending.isEmpty()) {
-            var value = pending.removeLast();
-            if (value instanceof CosReference reference) {
-                if (references.add(reference)) {
-                    pending.add(resolve(reference));
-                }
-                continue;
-            }
-            if (!direct.add(value)) {
-                continue;
-            }
-            if (value instanceof CosArray array) {
-                pending.addAll(array.values());
-                continue;
-            }
-            var dictionary = value instanceof CosStream stream ? stream.dictionary()
-                : value instanceof CosDictionary candidate ? candidate : null;
-            if (dictionary == null) {
-                continue;
-            }
-            if (isName(dictionary.get("Type"), "Sig") || isName(dictionary.get("FT"), "Sig")
-                || dictionary.get("ByteRange") != null) {
-                return true;
-            }
-            pending.addAll(dictionary.values().values());
+        if (documentGraph != null) {
+            return documentGraph.hasSignatureDictionary();
         }
+        var graph = scanDocumentGraph(true);
+        if (graph == null) {
+            return true;
+        }
+        documentGraph = graph;
         return false;
     }
 
@@ -2097,6 +2098,15 @@ final class NativePdfParser {
             integer(bytes.length);
             digest.update(bytes);
         }
+    }
+
+    private record DocumentGraph(
+        boolean hasSignatureDictionary,
+        Set<CosReference> fontProgramReferences,
+        Set<CosReference> trueTypeFontProgramReferences,
+        List<CosDictionary> documentFonts,
+        List<CosStream> streams
+    ) {
     }
 
     private sealed interface ObjectLocation permits DirectLocation, CompressedLocation {
