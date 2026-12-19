@@ -186,18 +186,23 @@ public final class QrCode implements ImageSource {
         var modulesAcross = moduleCount + 2 * QUIET_ZONE;
         var cellW = width / modulesAcross;
         var cellH = height / modulesAcross;
-        var operators = new StringBuilder("q\n0 0 0 rg\n");
+        var operators = new StringBuilder(moduleCount * moduleCount * 6).append("q\n0 0 0 rg\n");
         for (int row = 0; row < moduleCount; row++) {
             var runStart = -1;
+            var rectY = y + (modulesAcross - (row + 1 + QUIET_ZONE)) * cellH;
             for (int column = 0; column <= moduleCount; column++) {
                 var dark = column < moduleCount && modules[row][column];
                 if (dark && runStart < 0) {
                     runStart = column;
                 } else if (!dark && runStart >= 0) {
-                    operators.append(number(x + (runStart + QUIET_ZONE) * cellW)).append(' ')
-                        .append(number(y + (modulesAcross - (row + 1 + QUIET_ZONE)) * cellH)).append(' ')
-                        .append(number((column - runStart) * cellW)).append(' ')
-                        .append(number(cellH)).append(" re\n");
+                    PdfNumbers.append(operators, x + (runStart + QUIET_ZONE) * cellW);
+                    operators.append(' ');
+                    PdfNumbers.append(operators, rectY);
+                    operators.append(' ');
+                    PdfNumbers.append(operators, (column - runStart) * cellW);
+                    operators.append(' ');
+                    PdfNumbers.append(operators, cellH);
+                    operators.append(" re\n");
                     runStart = -1;
                 }
             }
@@ -247,13 +252,14 @@ public final class QrCode implements ImageSource {
         var blockCount = group1Blocks + group2Blocks;
         var dataBlocks = new byte[blockCount][];
         var ecBlocks = new byte[blockCount][];
+        var generator = rsGenerator(ecPerBlock);
         var offset = 0;
         for (int block = 0; block < blockCount; block++) {
             var length = block < group1Blocks ? group1Data : group2Data;
             var blockData = Arrays.copyOfRange(data, offset, offset + length);
             offset += length;
             dataBlocks[block] = blockData;
-            ecBlocks[block] = reedSolomon(blockData, ecPerBlock);
+            ecBlocks[block] = reedSolomon(blockData, ecPerBlock, generator);
         }
         var total = dataCapacity + blockCount * ecPerBlock;
         var result = new byte[total];
@@ -596,8 +602,7 @@ public final class QrCode implements ImageSource {
         }
     }
 
-    private static byte[] reedSolomon(byte[] data, int ecCount) {
-        var generator = rsGenerator(ecCount);
+    private static byte[] reedSolomon(byte[] data, int ecCount, int[] generator) {
         var remainder = new int[ecCount];
         for (var value : data) {
             var factor = (value & 0xff) ^ remainder[0];
@@ -641,10 +646,6 @@ public final class QrCode implements ImageSource {
             throw new IllegalArgumentException(name + " must be finite and positive");
         }
         return value;
-    }
-
-    private static String number(float value) {
-        return PdfNumbers.format(value);
     }
 
     private static final class BitBuffer {

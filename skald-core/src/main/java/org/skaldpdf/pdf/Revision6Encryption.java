@@ -11,11 +11,12 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 
 /**
- * ISO 32000-2 revision 6 (AES-256) Standard Security Handler. Write-only:
- * Skald does not decrypt received files.
+ * ISO 32000-2 revision 6 (AES-256) Standard Security Handler for encrypted PDF
+ * output; {@link #computeHash2B} is also reused by {@link StandardDecryption}.
  */
 final class Revision6Encryption {
     private static final String[] HASHES = { "SHA-256", "SHA-384", "SHA-512" };
+    private static final char[] HEX = "0123456789ABCDEF".toCharArray();
     private final byte[] fileKey;
     private final byte[] userKey;
     private final byte[] userEncryptionKey;
@@ -152,7 +153,8 @@ final class Revision6Encryption {
     private static String hex(byte[] bytes) {
         var result = new StringBuilder(bytes.length * 2);
         for (var item : bytes) {
-            result.append(String.format("%02X", item & 0xff));
+            var value = item & 0xff;
+            result.append(HEX[value >>> 4]).append(HEX[value & 0xf]);
         }
         return result.toString();
     }

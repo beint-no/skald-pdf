@@ -39,13 +39,17 @@ final class JpegXl {
     private static final MethodHandle BASIC;
     private static final MethodHandle BUFFER_SIZE;
     private static final MethodHandle SET_BUFFER;
+    private static final MethodHandle COLOR_PROFILE;
     static final boolean AVAILABLE;
+    private static final boolean PDF_AVAILABLE;
 
     static {
         var lookup = LIBRARY;
         if (lookup.isEmpty()) {
-            CREATE = DESTROY = SUBSCRIBE = SET_INPUT = CLOSE_INPUT = PROCESS = BASIC = BUFFER_SIZE = SET_BUFFER = null;
+            CREATE = DESTROY = SUBSCRIBE = SET_INPUT = CLOSE_INPUT = PROCESS = BASIC = BUFFER_SIZE = SET_BUFFER
+                = COLOR_PROFILE = null;
             AVAILABLE = false;
+            PDF_AVAILABLE = false;
         } else {
             var lib = lookup.get();
             CREATE = downcall(lib, "JxlDecoderCreate", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
@@ -65,6 +69,21 @@ final class JpegXl {
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
                     ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
             AVAILABLE = true;
+            var pdfSupported = false;
+            MethodHandle colorProfile = null;
+            try {
+                var version = downcall(lib, "JxlDecoderVersion", FunctionDescriptor.of(ValueLayout.JAVA_INT));
+                if ((int) version.invokeExact() >= 11000) {
+                    colorProfile = downcall(lib, "JxlDecoderGetColorAsEncodedProfile", FunctionDescriptor.of(
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+                    pdfSupported = true;
+                }
+            } catch (Throwable unavailable) {
+                pdfSupported = false;
+                colorProfile = null;
+            }
+            PDF_AVAILABLE = pdfSupported;
+            COLOR_PROFILE = colorProfile;
         }
     }
 
@@ -72,12 +91,7 @@ final class JpegXl {
     }
 
     static boolean pdfAvailable() {
-        if (!AVAILABLE) return false;
-        try {
-            var lib = LIBRARY.orElseThrow();
-            var version = downcall(lib, "JxlDecoderVersion", FunctionDescriptor.of(ValueLayout.JAVA_INT));
-            return (int) version.invokeExact() >= 11000;
-        } catch (Throwable unavailable) { return false; }
+        return PDF_AVAILABLE;
     }
 
     static Raster decode(byte[] jxl) {
@@ -174,13 +188,10 @@ final class JpegXl {
                 }
                 if (pdf) {
                     var profile = arena.allocate(256, 8);
-                    var lib = LIBRARY.orElseThrow();
-                    var color = downcall(lib, "JxlDecoderGetColorAsEncodedProfile", FunctionDescriptor.of(
-                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
                     for (int target = 0;
                             target <= 1;
                             target++) { // original and decoded pixel profiles
-                        check((int) color.invokeExact(decoder, target, profile));
+                        check((int) COLOR_PROFILE.invokeExact(decoder, target, profile));
                         if (profile.get(ValueLayout.JAVA_INT, 0) != (channels == 1 ? 1 : 0)
                                 || profile.get(ValueLayout.JAVA_INT, 4) != 1
                                 || channels == 3 && profile.get(ValueLayout.JAVA_INT, 24) != 1

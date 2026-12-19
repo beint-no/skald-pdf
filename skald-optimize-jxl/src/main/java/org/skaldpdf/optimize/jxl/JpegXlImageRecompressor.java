@@ -70,28 +70,35 @@ public final class JpegXlImageRecompressor implements ImageRecompressor {
         var height = Math.max(1, (int) Math.round(source.height() * factor));
         var components = source.components();
         var input = source.samples();
-        var output = new byte[width * height * components];
-        for (int y = 0; y < height; y++)
+        var sourceWidth = source.width();
+        var sourceHeight = source.height();
+        var output = new byte[Math.multiplyExact(Math.multiplyExact(width, height), components)];
+        for (int y = 0; y < height; y++) {
+            var top = (double) y * sourceHeight / height;
+            var bottom = (double) (y + 1) * sourceHeight / height;
+            var iyEnd = Math.min(sourceHeight, (int) Math.ceil(bottom));
             for (int x = 0; x < width; x++) {
-                var left = (double) x * source.width() / width;
-                var right = (double) (x + 1) * source.width() / width;
-                var top = (double) y * source.height() / height;
-                var bottom = (double) (y + 1) * source.height() / height;
+                var left = (double) x * sourceWidth / width;
+                var right = (double) (x + 1) * sourceWidth / width;
+                var ixEnd = Math.min(sourceWidth, (int) Math.ceil(right));
                 for (int channel = 0; channel < components; channel++) {
                     double sum = 0, area = 0;
-                    for (int iy = (int) top; iy < Math.ceil(bottom); iy++)
-                        for (int ix = (int) left; ix < Math.ceil(right); ix++) {
+                    for (int iy = (int) top; iy < iyEnd; iy++) {
+                        var coverY = Math.min(bottom, iy + 1) - Math.max(top, iy);
+                        var rowOffset = iy * sourceWidth;
+                        for (int ix = (int) left; ix < ixEnd; ix++) {
                             var weight =
-                                    (Math.min(right, ix + 1) - Math.max(left, ix))
-                                            * (Math.min(bottom, iy + 1) - Math.max(top, iy));
+                                    (Math.min(right, ix + 1) - Math.max(left, ix)) * coverY;
                             sum +=
-                                    (input[(iy * source.width() + ix) * components + channel] & 255)
+                                    (input[(rowOffset + ix) * components + channel] & 255)
                                             * weight;
                             area += weight;
                         }
+                    }
                     output[(y * width + x) * components + channel] = (byte) Math.round(sum / area);
                 }
             }
+        }
         return components == 1
                 ? ImageData.fromGray(width, height, output)
                 : ImageData.fromRgb(width, height, output);

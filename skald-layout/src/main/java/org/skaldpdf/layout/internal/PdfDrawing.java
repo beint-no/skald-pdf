@@ -36,8 +36,9 @@ public final class PdfDrawing {
         fontOperator.append(" Tf\n");
         var matrix = new StringBuilder(40);
         appendTextMatrix(matrix, alignedX, baseline, rotation);
-        var glyphHex = new StringBuilder(run.glyphs().length * 4);
-        for (var glyph : run.glyphs()) {
+        var glyphs = run.glyphs();
+        var glyphHex = new StringBuilder(glyphs.length * 4);
+        for (var glyph : glyphs) {
             PdfNumbers.appendHex4(glyphHex, glyph);
         }
         var isolated = opacity < 1f;
@@ -46,7 +47,7 @@ public final class PdfDrawing {
                 alignedX, baseline, textWidth, fontSize, rotation == 0);
             return;
         }
-        var operators = new StringBuilder(96 + run.glyphs().length * 4).append("q\n");
+        var operators = new StringBuilder(96 + glyphs.length * 4).append("q\n");
         opacity(operators, page, opacity);
         operators.append(colorOperator).append("BT\n").append(fontOperator).append(matrix)
             .append('<').append(glyphHex).append("> Tj\nET\nQ\n");

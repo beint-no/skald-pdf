@@ -13,7 +13,7 @@ final class TrueTypeFont {
     private final int unitsPerEm;
     private final int glyphCount;
     private final int numberOfHorizontalMetrics;
-    private final int[] advances;
+    private final int[] pdfWidths;
     private final Cmap cmap;
     private final int[] fastGlyphs;
     private final PdfFont.Metrics metrics;
@@ -48,7 +48,7 @@ final class TrueTypeFont {
         numberOfHorizontalMetrics = unsignedShort(buffer, hhea.offset + 34);
         require(unitsPerEm > 0 && glyphCount > 0 && numberOfHorizontalMetrics > 0,
             "Invalid OpenType metrics");
-        advances = horizontalAdvances();
+        pdfWidths = horizontalPdfWidths();
         cmap = readCmap();
         fastGlyphs = new int[0x800];
         for (int codePoint = 0; codePoint < fastGlyphs.length; codePoint++) {
@@ -73,8 +73,8 @@ final class TrueTypeFont {
     }
 
     int pdfWidth(int glyph) {
-        require(glyph >= 0 && glyph < advances.length, "Glyph index is outside the font");
-        return Math.round(advances[glyph] * 1_000f / unitsPerEm);
+        require(glyph >= 0 && glyph < pdfWidths.length, "Glyph index is outside the font");
+        return pdfWidths[glyph];
     }
 
     PdfFont.Metrics metrics() {
@@ -89,7 +89,7 @@ final class TrueTypeFont {
         return new TrueTypeSubsetter(source, tables, glyphCount).subset(requestedGlyphs);
     }
 
-    private int[] horizontalAdvances() {
+    private int[] horizontalPdfWidths() {
         var hmtx = table("hmtx");
         require(hmtx.length >= numberOfHorizontalMetrics * 4, "Truncated hmtx table");
         var result = new int[glyphCount];
@@ -97,7 +97,7 @@ final class TrueTypeFont {
         var last = 0;
         for (int glyph = 0; glyph < glyphCount; glyph++) {
             if (glyph < numberOfHorizontalMetrics) {
-                last = unsignedShort(buffer, hmtx.offset + glyph * 4);
+                last = Math.round(unsignedShort(buffer, hmtx.offset + glyph * 4) * 1_000f / unitsPerEm);
             }
             result[glyph] = last;
         }
@@ -271,16 +271,15 @@ final class TrueTypeFont {
 
     private static final class Format4 implements Cmap {
         private final byte[] bytes;
-        private final int offset;
         private final int segmentCount;
         private final int endCodes;
         private final int startCodes;
         private final int deltas;
         private final int rangeOffsets;
+        private final boolean sortedEndCodes;
 
         Format4(byte[] bytes, int offset, int tableEnd) {
             this.bytes = bytes;
-            this.offset = offset;
             var buffer = buffer(bytes);
             var length = unsignedShort(buffer, offset + 2);
             require(offset + length <= tableEnd && length >= 16, "Invalid cmap format 4");
@@ -290,6 +289,17 @@ final class TrueTypeFont {
             deltas = startCodes + segmentCount * 2;
             rangeOffsets = deltas + segmentCount * 2;
             require(rangeOffsets + segmentCount * 2 <= offset + length, "Truncated cmap format 4");
+            var sorted = true;
+            var previousEnd = -1;
+            for (int segment = 0; segment < segmentCount; segment++) {
+                var end = u16(bytes, endCodes + segment * 2);
+                if (end < previousEnd) {
+                    sorted = false;
+                    break;
+                }
+                previousEnd = end;
+            }
+            sortedEndCodes = sorted;
         }
 
         @Override
@@ -297,29 +307,53 @@ final class TrueTypeFont {
             if (codePoint < 0 || codePoint > 0xffff) {
                 return 0;
             }
-            var buffer = buffer(bytes);
-            for (int segment = 0; segment < segmentCount; segment++) {
-                var end = unsignedShort(buffer, endCodes + segment * 2);
-                if (codePoint > end) {
-                    continue;
-                }
-                var start = unsignedShort(buffer, startCodes + segment * 2);
-                if (codePoint < start) {
-                    return 0;
-                }
-                var delta = signedShort(buffer, deltas + segment * 2);
-                var range = unsignedShort(buffer, rangeOffsets + segment * 2);
-                if (range == 0) {
-                    return (codePoint + delta) & 0xffff;
-                }
-                var glyphOffset = rangeOffsets + segment * 2 + range + (codePoint - start) * 2;
-                if (glyphOffset + 2 > bytes.length) {
-                    return 0;
-                }
-                var glyph = unsignedShort(buffer, glyphOffset);
-                return glyph == 0 ? 0 : (glyph + delta) & 0xffff;
+            var segment = findSegment(codePoint);
+            if (segment < 0) {
+                return 0;
             }
-            return 0;
+            var start = u16(bytes, startCodes + segment * 2);
+            if (codePoint < start) {
+                return 0;
+            }
+            var delta = (short) u16(bytes, deltas + segment * 2);
+            var range = u16(bytes, rangeOffsets + segment * 2);
+            if (range == 0) {
+                return (codePoint + delta) & 0xffff;
+            }
+            var glyphOffset = rangeOffsets + segment * 2 + range + (codePoint - start) * 2;
+            if (glyphOffset + 2 > bytes.length) {
+                return 0;
+            }
+            var glyph = u16(bytes, glyphOffset);
+            return glyph == 0 ? 0 : (glyph + delta) & 0xffff;
+        }
+
+        private int findSegment(int codePoint) {
+            if (sortedEndCodes) {
+                var low = 0;
+                var high = segmentCount - 1;
+                var match = -1;
+                while (low <= high) {
+                    var middle = (low + high) >>> 1;
+                    if (codePoint <= u16(bytes, endCodes + middle * 2)) {
+                        match = middle;
+                        high = middle - 1;
+                    } else {
+                        low = middle + 1;
+                    }
+                }
+                return match;
+            }
+            for (int segment = 0; segment < segmentCount; segment++) {
+                if (codePoint <= u16(bytes, endCodes + segment * 2)) {
+                    return segment;
+                }
+            }
+            return -1;
+        }
+
+        private static int u16(byte[] data, int position) {
+            return ((data[position] & 0xff) << 8) | (data[position + 1] & 0xff);
         }
     }
 }

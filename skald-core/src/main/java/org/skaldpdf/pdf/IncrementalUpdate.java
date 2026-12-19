@@ -24,6 +24,8 @@ import java.util.Locale;
  * valid. Used by {@code skald-sign} when the input is already sealed.
  */
 public final class IncrementalUpdate {
+    private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+
     private IncrementalUpdate() {
     }
 
@@ -172,7 +174,8 @@ public final class IncrementalUpdate {
             var digest = MessageDigest.getInstance("SHA-256").digest(bytes);
             var hex = new StringBuilder(32);
             for (int index = 0; index < 16; index++) {
-                hex.append(String.format(Locale.ROOT, "%02X", digest[index] & 0xff));
+                var value = digest[index] & 0xff;
+                hex.append(HEX[value >>> 4]).append(HEX[value & 0xf]);
             }
             return hex.toString();
         } catch (NoSuchAlgorithmException impossible) {
@@ -183,7 +186,8 @@ public final class IncrementalUpdate {
     private static String hex(byte[] bytes) {
         var result = new StringBuilder(bytes.length * 2);
         for (var item : bytes) {
-            result.append(String.format(Locale.ROOT, "%02X", item & 0xff));
+            var value = item & 0xff;
+            result.append(HEX[value >>> 4]).append(HEX[value & 0xf]);
         }
         return result.toString();
     }

@@ -128,13 +128,16 @@ public final class RasterImages {
         var opaque = jpeg || !input.getColorModel().hasAlpha();
         var output = new BufferedImage(width, height, opaque ? BufferedImage.TYPE_INT_RGB : BufferedImage.TYPE_INT_ARGB);
         var graphics = output.createGraphics();
-        graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-        if (opaque) {
-            graphics.setColor(Color.WHITE);
-            graphics.fillRect(0, 0, width, height);
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            if (opaque) {
+                graphics.setColor(Color.WHITE);
+                graphics.fillRect(0, 0, width, height);
+            }
+            graphics.drawImage(input, 0, 0, width, height, null);
+        } finally {
+            graphics.dispose();
         }
-        graphics.drawImage(input, 0, 0, width, height, null);
-        graphics.dispose();
         if (!jpeg) {
             return fromBufferedImage(output);
         }

@@ -235,7 +235,10 @@ final class ContentScanner<K> {
     }
 
     private static boolean isDelimiter(int value) {
-        return isSpace(value) || "()<>[]{}/%".indexOf(value) >= 0;
+        return isSpace(value) || switch (value) {
+            case '(', ')', '<', '>', '[', ']', '{', '}', '/', '%' -> true;
+            default -> false;
+        };
     }
 
     private static boolean isNumber(String token) {

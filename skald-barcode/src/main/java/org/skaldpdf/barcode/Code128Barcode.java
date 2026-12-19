@@ -52,8 +52,18 @@ public final class Code128Barcode implements ImageSource {
     }
 
     private Code128Barcode(String value, float moduleWidth, float barHeight, float fontSize) {
-        this.value = normalize(value);
-        this.modules = encode(this.value);
+        this(normalize(value), moduleWidth, barHeight, fontSize, true);
+    }
+
+    private Code128Barcode(String normalizedValue, float moduleWidth, float barHeight, float fontSize,
+                           boolean ignored) {
+        this(normalizedValue, encode(normalizedValue), moduleWidth, barHeight, fontSize);
+    }
+
+    private Code128Barcode(String normalizedValue, byte[] precomputedModules, float moduleWidth,
+                           float barHeight, float fontSize) {
+        this.value = normalizedValue;
+        this.modules = precomputedModules;
         this.moduleWidth = positive(moduleWidth, "moduleWidth");
         this.barHeight = positive(barHeight, "barHeight");
         this.fontSize = positive(fontSize, "fontSize");
@@ -80,15 +90,15 @@ public final class Code128Barcode implements ImageSource {
     }
 
     public Code128Barcode withModuleWidth(float value) {
-        return new Code128Barcode(this.value, value, barHeight, fontSize);
+        return new Code128Barcode(this.value, modules, value, barHeight, fontSize);
     }
 
     public Code128Barcode withBarHeight(float value) {
-        return new Code128Barcode(this.value, moduleWidth, value, fontSize);
+        return new Code128Barcode(this.value, modules, moduleWidth, value, fontSize);
     }
 
     public Code128Barcode withFontSize(float value) {
-        return new Code128Barcode(this.value, moduleWidth, barHeight, value);
+        return new Code128Barcode(this.value, modules, moduleWidth, barHeight, value);
     }
 
     @Override
@@ -138,9 +148,10 @@ public final class Code128Barcode implements ImageSource {
     private void drawLabel(PdfPage page, float x, float baseline, float width, float scaledFontSize) {
         var font = SkaldSans.regular();
         var run = font.glyphRun(value);
+        var glyphs = run.glyphs();
         var textWidth = run.advance() * scaledFontSize / 1_000f;
         var fontName = page.registerFont(font, run);
-        var operators = new StringBuilder(96 + run.glyphs().length * 4)
+        var operators = new StringBuilder(96 + glyphs.length * 4)
             .append("q\n0 0 0 rg\nBT\n/").append(fontName).append(' ');
         PdfNumbers.append(operators, scaledFontSize);
         operators.append(" Tf\n1 0 0 1 ");
@@ -148,7 +159,7 @@ public final class Code128Barcode implements ImageSource {
         operators.append(' ');
         PdfNumbers.append(operators, baseline);
         operators.append(" Tm\n<");
-        for (var glyph : run.glyphs()) {
+        for (var glyph : glyphs) {
             PdfNumbers.appendHex4(operators, glyph);
         }
         page.append(operators.append("> Tj\nET\nQ\n").toString());

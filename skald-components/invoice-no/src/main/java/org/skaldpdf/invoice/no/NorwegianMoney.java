@@ -65,7 +65,7 @@ public final class NorwegianMoney {
 
     public static String percent(BigDecimal rate) {
         var value = Objects.requireNonNull(rate, "rate").stripTrailingZeros();
-        return (value.scale() <= 0 ? value.toPlainString() : value.toPlainString()) + " %";
+        return value.toPlainString() + " %";
     }
 
     public static String date(LocalDate date) {
