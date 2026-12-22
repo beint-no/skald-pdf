@@ -510,15 +510,7 @@ final class NativePdfWriter {
         var header = new StringBuilder("<< ").append(dictionary)
             .append(" /Filter ").append(filter)
             .append(" /Length ").append(length).append(" >>\nstream\n");
-        var result = new ByteArrayOutputStream(header.length() + length + 16);
-        try {
-            result.write(ascii(header.toString()));
-            image.writeSamplesTo(result);
-            result.write(ENDSTREAM);
-        } catch (IOException impossible) {
-            throw new AssertionError(impossible);
-        }
-        return result.toByteArray();
+        return streamObject(header, image.sampleBuffer());
     }
 
     private void requireImageEncoding(org.skaldpdf.image.ImageData image) {
@@ -874,15 +866,14 @@ final class NativePdfWriter {
             header.append(" /Filter ").append(filter);
         }
         header.append(" /Length ").append(payload.length).append(" >>\nstream\n");
-        var result = new ByteArrayOutputStream(header.length() + payload.length + 16);
-        try {
-            result.write(ascii(header.toString()));
-            result.write(payload);
-            result.write(ENDSTREAM);
-        } catch (IOException impossible) {
-            throw new AssertionError(impossible);
-        }
-        return result.toByteArray();
+        return streamObject(header, ByteBuffer.wrap(payload));
+    }
+
+    /** One exactly sized object body, because image payloads are large. */
+    private static byte[] streamObject(StringBuilder header, ByteBuffer payload) {
+        var head = ascii(header.toString());
+        return ByteBuffer.allocate(head.length + payload.remaining() + ENDSTREAM.length)
+            .put(head).put(payload).put(ENDSTREAM).array();
     }
 
     private byte[] compress(byte[] bytes) {
@@ -1357,8 +1348,8 @@ final class NativePdfWriter {
         }
 
         private byte[] rawStream(CosStream stream) {
-            var payload = encryption == null ? null : encryption.encrypt(stream.encodedBytes());
-            var length = payload == null ? stream.encodedLength() : payload.length;
+            var payload = encryption == null ? stream.encodedBuffer()
+                : ByteBuffer.wrap(encryption.encrypt(stream.encodedBytes()));
             var dictionary = new StringBuilder("<<");
             stream.dictionary().values().entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
                 if (!entry.getKey().equals("Length")) {
@@ -1366,17 +1357,8 @@ final class NativePdfWriter {
                         .append(direct(entry.getValue()));
                 }
             });
-            dictionary.append(" /Length ").append(length).append(" >>\nstream\n");
-            var output = new ByteArrayOutputStream(dictionary.length() + length + 16);
-            try {
-                output.write(ascii(dictionary.toString()));
-                if (payload == null) stream.writeEncodedTo(output);
-                else output.write(payload);
-                output.write(ENDSTREAM);
-            } catch (IOException impossible) {
-                throw new AssertionError(impossible);
-            }
-            return output.toByteArray();
+            dictionary.append(" /Length ").append(payload.remaining()).append(" >>\nstream\n");
+            return streamObject(dictionary, payload);
         }
     }
 
@@ -1620,15 +1602,7 @@ final class NativePdfWriter {
                 }
             });
             dictionary.append(" /Length ").append(stream.encodedLength()).append(" >>\nstream\n");
-            var output = new ByteArrayOutputStream(dictionary.length() + stream.encodedLength() + 16);
-            try {
-                output.write(ascii(dictionary.toString()));
-                stream.writeEncodedTo(output);
-                output.write(ENDSTREAM);
-            } catch (IOException impossible) {
-                throw new AssertionError(impossible);
-            }
-            return output.toByteArray();
+            return streamObject(dictionary, stream.encodedBuffer());
         }
 
         private record DuplicateStream(int object, CosValue.CosReference reference) {

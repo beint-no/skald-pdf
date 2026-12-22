@@ -1333,9 +1333,8 @@ final class NativePdfParser {
             cursor.consumeStreamLineEnd();
             var lengthValue = dictionary.get("Length");
             var length = directStreamLength(lengthValue);
-            byte[] bytes;
+            var start = cursor.position();
             if (length >= 0 && cursor.position() + (long) length <= source.length) {
-                bytes = Arrays.copyOfRange(source, cursor.position(), cursor.position() + length);
                 cursor.position(cursor.position() + length);
                 cursor.skipWhitespace();
                 cursor.expectKeyword("endstream");
@@ -1347,11 +1346,11 @@ final class NativePdfParser {
                     && (source[actualEnd - 1] == '\n' || source[actualEnd - 1] == '\r')) {
                     actualEnd--;
                 }
-                bytes = Arrays.copyOfRange(source, cursor.position(), actualEnd);
+                length = actualEnd - start;
                 cursor.position(end);
                 cursor.expectKeyword("endstream");
             }
-            value = CosStream.fromOwned(dictionary, bytes);
+            value = CosStream.view(dictionary, source, start, length);
         }
         if (decryption != null) {
             value = decryption.decrypt(value, object, generation);

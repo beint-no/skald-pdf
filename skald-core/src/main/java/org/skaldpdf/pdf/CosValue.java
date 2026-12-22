@@ -2,8 +2,9 @@ package org.skaldpdf.pdf;
 
 import org.jspecify.annotations.Nullable;
 
-import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -51,20 +52,29 @@ sealed interface CosValue {
 
     final class CosStream implements CosValue {
         private final CosDictionary dictionary;
-        private final byte[] encodedBytes;
+        private final byte[] source;
+        private final int offset;
+        private final int length;
 
         CosStream(CosDictionary dictionary, byte[] encodedBytes) {
-            this(dictionary, encodedBytes, true);
+            this(dictionary, encodedBytes.clone(), 0, encodedBytes.length);
         }
 
         static CosStream fromOwned(CosDictionary dictionary, byte[] encodedBytes) {
-            return new CosStream(dictionary, encodedBytes, false);
+            return new CosStream(dictionary, encodedBytes, 0, encodedBytes.length);
         }
 
-        private CosStream(CosDictionary dictionary, byte[] encodedBytes, boolean copy) {
+        /** A stream whose payload stays in {@code source}, which must never change. */
+        static CosStream view(CosDictionary dictionary, byte[] source, int offset, int length) {
+            Objects.checkFromIndexSize(offset, length, source.length);
+            return new CosStream(dictionary, source, offset, length);
+        }
+
+        private CosStream(CosDictionary dictionary, byte[] source, int offset, int length) {
             this.dictionary = Objects.requireNonNull(dictionary, "dictionary");
-            Objects.requireNonNull(encodedBytes, "encodedBytes");
-            this.encodedBytes = copy ? encodedBytes.clone() : encodedBytes;
+            this.source = source;
+            this.offset = offset;
+            this.length = length;
         }
 
         CosDictionary dictionary() {
@@ -72,34 +82,34 @@ sealed interface CosValue {
         }
 
         byte[] encodedBytes() {
-            return encodedBytes.clone();
+            return Arrays.copyOfRange(source, offset, offset + length);
         }
 
         int encodedLength() {
-            return encodedBytes.length;
+            return length;
         }
 
         // Internal sinks consume the immutable payload without an intermediate copy.
         // Keep encodedBytes() defensive for callers that need a mutable array.
         void setInflaterInput(Inflater inflater) {
-            inflater.setInput(encodedBytes);
+            inflater.setInput(source, offset, length);
         }
 
         int deflateLevelHint() {
-            if (encodedBytes.length < 2) {
+            if (length < 2) {
                 return -1;
             }
-            var cmf = encodedBytes[0] & 0xff;
-            var flg = encodedBytes[1] & 0xff;
+            var cmf = source[offset] & 0xff;
+            var flg = source[offset + 1] & 0xff;
             return (cmf & 0x0f) == 8 && ((cmf << 8) | flg) % 31 == 0 ? flg >>> 6 : -1;
         }
 
-        void writeEncodedTo(ByteArrayOutputStream output) {
-            output.writeBytes(encodedBytes);
+        ByteBuffer encodedBuffer() {
+            return ByteBuffer.wrap(source, offset, length).asReadOnlyBuffer();
         }
 
         void updateEncodedDigest(MessageDigest digest) {
-            digest.update(encodedBytes);
+            digest.update(source, offset, length);
         }
     }
 
