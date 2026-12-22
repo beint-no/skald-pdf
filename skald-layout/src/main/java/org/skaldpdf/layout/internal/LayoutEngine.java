@@ -343,9 +343,11 @@ public final class LayoutEngine {
     private void renderFlowList(ListBlock list, TextContext inherited, float x, float availableWidth) {
         var style = list.style();
         var width = resolveWidth(style.width(), availableWidth, availableWidth - style.marginLeft() - style.marginRight());
-        var estimated = estimate(list, width, inherited);
-        if (style.keepTogether() && estimated > remainingHeight() && estimated <= contentHeight()) {
-            newPage();
+        if (style.keepTogether()) {
+            var estimated = estimate(list, width, inherited);
+            if (estimated > remainingHeight() && estimated <= contentHeight()) {
+                newPage();
+            }
         }
         cursorTop -= style.marginTop() + style.paddingTop();
         var context = resolveTextContext(style, inherited);
@@ -381,15 +383,19 @@ public final class LayoutEngine {
     private void renderFlowDiv(Div div, TextContext inherited, float x, float availableWidth) {
         var style = div.style();
         var width = resolveWidth(style.width(), availableWidth, availableWidth - style.marginLeft() - style.marginRight());
-        var estimated = estimate(div, width, inherited);
         var decorated = hasDecoration(style);
-        var decorationHeight = estimated - style.marginTop() - style.marginBottom();
-        if ((style.keepTogether() || decorated) && estimated > remainingHeight() && estimated <= contentHeight()) {
-            newPage();
-        }
-        if (decorated && decorationHeight > contentHeight()) {
-            throw new IllegalArgumentException(
-                "A decorated flow Div must fit on one page; split the content into smaller Div elements");
+        var decorationHeight = 0f;
+        // Only these two need the height up front; estimating plain nested containers repeats their whole layout.
+        if (style.keepTogether() || decorated) {
+            var estimated = estimate(div, width, inherited);
+            decorationHeight = estimated - style.marginTop() - style.marginBottom();
+            if (estimated > remainingHeight() && estimated <= contentHeight()) {
+                newPage();
+            }
+            if (decorated && decorationHeight > contentHeight()) {
+                throw new IllegalArgumentException(
+                    "A decorated flow Div must fit on one page; split the content into smaller Div elements");
+            }
         }
         var top = cursorTop - style.marginTop();
         var decorationTop = top;
