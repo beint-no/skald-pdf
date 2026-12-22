@@ -34,7 +34,7 @@ plugins {
     id("com.vanniktech.maven.publish") version "0.37.0" apply false
 }
 
-val releaseVersion = providers.gradleProperty("releaseVersion").orElse("1.26.1").get()
+val releaseVersion = providers.gradleProperty("releaseVersion").orElse("1.26.2").get()
 val moduleTitles = mapOf(
     "skald-core" to "Skald Core",
     "skald-brotli" to "Skald Brotli",
@@ -119,6 +119,7 @@ subprojects {
         useJUnitPlatform()
         workingDir = rootProject.projectDir
         systemProperty("java.awt.headless", "true")
+        outputs.doNotCacheIf("Tests write PDFs outside their declared outputs and read optional local inputs") { true }
     }
 
     val runtimeModules = configurations.getByName("runtimeClasspath")

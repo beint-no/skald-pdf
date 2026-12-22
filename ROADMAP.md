@@ -24,7 +24,7 @@ practical document coverage it adds. For shipped release history, see
 - CFF/OTF embedding so licensed retail faces work, still as PDF 2.0 CID fonts.
 - CMYK and calibrated-colour image conversion, only with profile validation and
   rendered colour-difference gates.
-- Orphan/widow control, Form XObjects, and OpenType shaping as an optional module.
+- Form XObjects, and OpenType shaping as an optional module.
 
 ## 3. Add modern conformance profiles
 

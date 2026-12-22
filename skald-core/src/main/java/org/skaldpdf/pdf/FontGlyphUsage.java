@@ -117,7 +117,11 @@ final class FontGlyphUsage {
                 }
                 case GRAPHICS_STATE -> graphicsState(resources, operands);
                 case PAINT -> paint(operands, resources, depth, forms);
-                case INLINE_IMAGE -> scanner.skipInlineImage();
+                case INLINE_IMAGE -> {
+                    if (!scanner.skipInlineImage()) {
+                        throw new IllegalArgumentException("Inline image has no end");
+                    }
+                }
                 case OTHER -> {
                 }
             }

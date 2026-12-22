@@ -108,7 +108,11 @@ final class ImagePlacements {
                 }
                 case CONCAT -> ctm = multiply(matrix(operands), ctm);
                 case PAINT -> paint(operands, resources, ctm, depth, forms);
-                case INLINE_IMAGE -> scanner.skipInlineImage();
+                case INLINE_IMAGE -> {
+                    if (!scanner.skipInlineImage()) {
+                        throw new IllegalArgumentException("Inline image has no end");
+                    }
+                }
                 case OTHER -> {
                 }
             }

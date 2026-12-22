@@ -34,7 +34,7 @@ was used, or that a qualified certificate was issued.
 Bring the module in only when you need sealing:
 
 ```kotlin
-implementation("no.beint.skaldpdf:skald-sign:1.26.1")
+implementation("no.beint.skaldpdf:skald-sign:1.26.2")
 ```
 
 Core, layout, and barcode stay free of cryptography.
@@ -94,7 +94,7 @@ BankID, or appear on the EU Trusted List.
 
 | Capability | Skald `skald-sign` | ReAI today | Scrive |
 |---|---|---|---|
-| Generate the invoice PDF | Yes | Yes (iText) | No |
+| Generate the invoice PDF | Yes | Yes (Skald) | No |
 | Byte-range integrity seal (PAdES-B-B) | Yes | Not yet | Yes |
 | Viewer-visible signature dictionary | Yes | No | Yes |
 | Qualified certificate / QSCD / QTSP | **No** | **No** | Yes, when that product path is used |

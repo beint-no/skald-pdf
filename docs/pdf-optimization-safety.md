@@ -65,10 +65,11 @@ for a zero-surprise attachment optimizer.
   non-DeviceGray soft masks, non-identity decode arrays, alternates, OPI, or
   image metadata are not replaced. A simple DeviceGray soft-mask stream is
   preserved exactly while only its colour plane is recompressed without
-  resizing. Excluded streams may still receive exact lossless compression.
+  resizing, unless placed-resolution downsampling resizes both. Excluded streams may still receive exact lossless compression.
 * CCITT, JBIG2, and JPX images remain in their specialized encodings. Lossy
   JBIG2 symbol substitution is especially unsuitable for invoices and receipts.
-* Font subsetting and merging non-identical font subsets require complete
+* Full font subsetting, beyond the unused-glyph removal above, and merging
+  non-identical font subsets require complete
   glyph-use analysis across content, forms, patterns, appearances, and Type 3
   fonts. Incorrect analysis can silently change text. The final 9,770-document
   audit found 80,996,581 encoded bytes in 3,951 full-name embedded programs
@@ -79,8 +80,8 @@ for a zero-surprise attachment optimizer.
   restricted/no-subsetting flags. With the
   production savings gates, it changed 19 PDFs and saved 786,193 bytes. qpdf,
   MuPDF, Poppler, text extraction, and all 33 affected pages at 144 DPI agreed,
-  pixel for pixel. That is only 0.07% of the corpus and does not justify adding
-  a second content parser plus font-program mutation to the production path.
+  pixel for pixel. That was only 0.07% of the corpus, so the prototype was
+  dropped; the table above describes the narrower removal that ships.
   The other large programs are less local: [simple WinAnsi TrueType
   selection][pdf-reference] follows glyph-name, Adobe Glyph List, cmap,
   post-table, and viewer heuristic rules; CFF and Type 1 need a mature

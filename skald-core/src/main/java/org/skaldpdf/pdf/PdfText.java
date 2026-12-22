@@ -62,7 +62,7 @@ public final class PdfText {
         var operands = new ArrayList<Object>();
         var text = new StringBuilder();
         var lastY = Float.NaN;
-        String fontName = null;
+        var fontName = "";
         while (true) {
             var token = scanner.next();
             if (token == null) {

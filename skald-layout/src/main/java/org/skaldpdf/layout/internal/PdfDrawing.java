@@ -74,11 +74,6 @@ public final class PdfDrawing {
         }
     }
 
-    public static void fill(PdfDocument document, PdfPage page, Color color, float x, float y, float width,
-                            float height, float opacity) {
-        fillRounded(document, page, color, x, y, width, height, 0, opacity);
-    }
-
     public static void fillRounded(PdfDocument document, PdfPage page, Color color, float x, float y,
                                    float width, float height, float radius, float opacity) {
         if (width <= 0 || height <= 0) {
@@ -127,16 +122,7 @@ public final class PdfDrawing {
         }
         document.ensureOpen();
         var operators = new StringBuilder("q\n");
-        rgb(operators, color).append(" RG\n");
-        PdfNumbers.append(operators, width);
-        operators.append(" w\n");
-        if (dash > 0 && gap > 0) {
-            operators.append('[');
-            PdfNumbers.append(operators, dash);
-            operators.append(' ');
-            PdfNumbers.append(operators, gap);
-            operators.append("] 0 d\n1 J\n");
-        }
+        stroke(operators, color, width, dash, gap);
         PdfNumbers.append(operators, x1);
         operators.append(' ');
         PdfNumbers.append(operators, y1);
@@ -159,51 +145,23 @@ public final class PdfDrawing {
     }
 
     public static void borders(PdfDocument document, PdfPage page, Border top, Border right, Border bottom,
-                               Border left, float x, float y, float width, float height) {
-        borders(document, page, top, right, bottom, left, x, y, width, height, 0);
-    }
-
-    public static void borders(PdfDocument document, PdfPage page, Border top, Border right, Border bottom,
                                Border left, float x, float y, float width, float height, float radius) {
-        if (radius > 0 && sameStroke(top, right, bottom, left) && top != null && top.visible()) {
-            document.ensureOpen();
-            var operators = new StringBuilder("q\n");
-            rgb(operators, top.color()).append(" RG\n");
-            PdfNumbers.append(operators, top.width());
-            operators.append(" w\n");
-            if (top.dash() > 0 && top.gap() > 0) {
-                operators.append('[');
-                PdfNumbers.append(operators, top.dash());
-                operators.append(' ');
-                PdfNumbers.append(operators, top.gap());
-                operators.append("] 0 d\n1 J\n");
-            }
-            var inset = top.width() / 2f;
-            appendRectPath(operators, x + inset, y + inset,
-                Math.max(0, width - top.width()), Math.max(0, height - top.width()), radius);
-            page.append(operators.append("S\nQ\n").toString());
-            return;
-        }
-        if (radius <= 0 && sameStroke(top, right, bottom, left) && top != null && top.visible()) {
-            // One stroke state and one path for the common four-equal-sides cell border. Each
-            // subpath restarts the dash pattern, so this renders like four separate lines.
+        if (top != null && top.visible() && sameStroke(top, right, bottom, left)) {
             document.ensureOpen();
             var operators = new StringBuilder(160).append("q\n");
-            rgb(operators, top.color()).append(" RG\n");
-            PdfNumbers.append(operators, top.width());
-            operators.append(" w\n");
-            if (top.dash() > 0 && top.gap() > 0) {
-                operators.append('[');
-                PdfNumbers.append(operators, top.dash());
-                operators.append(' ');
-                PdfNumbers.append(operators, top.gap());
-                operators.append("] 0 d\n1 J\n");
-            }
+            stroke(operators, top.color(), top.width(), top.dash(), top.gap());
             var inset = top.width() / 2f;
-            appendSegment(operators, x, y + height - inset, x + width, y + height - inset);
-            appendSegment(operators, x + width - inset, y, x + width - inset, y + height);
-            appendSegment(operators, x, y + inset, x + width, y + inset);
-            appendSegment(operators, x + inset, y, x + inset, y + height);
+            if (radius > 0) {
+                appendRectPath(operators, x + inset, y + inset,
+                    Math.max(0, width - top.width()), Math.max(0, height - top.width()), radius);
+            } else {
+                // One path for the common four-equal-sides cell border. Each subpath restarts the
+                // dash pattern, so this renders like four separate lines.
+                appendSegment(operators, x, y + height - inset, x + width, y + height - inset);
+                appendSegment(operators, x + width - inset, y, x + width - inset, y + height);
+                appendSegment(operators, x, y + inset, x + width, y + inset);
+                appendSegment(operators, x + inset, y, x + inset, y + height);
+            }
             page.append(operators.append("S\nQ\n").toString());
             return;
         }
@@ -229,15 +187,22 @@ public final class PdfDrawing {
         }
     }
 
+    private static void stroke(StringBuilder operators, Color color, float width, float dash, float gap) {
+        rgb(operators, color).append(" RG\n");
+        PdfNumbers.append(operators, width);
+        operators.append(" w\n");
+        if (dash > 0 && gap > 0) {
+            operators.append('[');
+            PdfNumbers.append(operators, dash);
+            operators.append(' ');
+            PdfNumbers.append(operators, gap);
+            operators.append("] 0 d\n1 J\n");
+        }
+    }
+
     private static void appendSegment(StringBuilder operators, float x1, float y1, float x2, float y2) {
-        PdfNumbers.append(operators, x1);
-        operators.append(' ');
-        PdfNumbers.append(operators, y1);
-        operators.append(" m\n");
-        PdfNumbers.append(operators, x2);
-        operators.append(' ');
-        PdfNumbers.append(operators, y2);
-        operators.append(" l\n");
+        move(operators, x1, y1);
+        lineTo(operators, x2, y2);
     }
 
     public static void beginClip(PdfDocument document, PdfPage page, float x, float y, float width, float height) {
@@ -255,15 +220,6 @@ public final class PdfDrawing {
     public static void image(PdfDocument document, PdfPage page, ImageSource source, float x, float y,
                              float width, float height) {
         source.drawOn(document, page, x, y, width, height);
-    }
-
-    public static void uriLink(PdfPage page, float x, float y, float width, float height, String uri) {
-        link(page, x, y, width, height, uri, 0);
-    }
-
-    public static void link(PdfPage page, float x, float y, float width, float height,
-                            String uri, int destinationPage) {
-        link(page, x, y, width, height, uri, destinationPage, null);
     }
 
     public static void link(PdfPage page, float x, float y, float width, float height,

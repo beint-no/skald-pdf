@@ -93,7 +93,8 @@ public final class PdfOptimizer {
                 }
                 replaceImages(document, options, recompressor);
             }
-        } catch (RuntimeException unsupported) {
+        } catch (RuntimeException | StackOverflowError unsupported) {
+            // Resources nested thousands of Forms deep exhaust the stack; such a file is kept like any other.
             return pdf;
         }
         var candidate = output.toByteArray();

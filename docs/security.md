@@ -9,7 +9,7 @@ Current parser limits include:
 - 256 MiB source files;
 - 1,000,000 indirect objects;
 - 100,000 pages;
-- 128 levels of structural nesting;
+- 128 levels of structural nesting, and of arrays in page content;
 - 128 MiB for any decoded structural stream;
 - 1 MiB backward search for `startxref`;
 - 100 million decoded pixels per input image;

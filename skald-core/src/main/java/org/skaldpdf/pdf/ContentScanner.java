@@ -15,6 +15,8 @@ final class ContentScanner<K> {
         K of(byte[] bytes, int start, int length);
     }
 
+    private static final int MAXIMUM_ARRAY_DEPTH = 128;
+
     private final Keywords<K> keywords;
     private final K otherKeyword;
     private final byte[] bytes;
@@ -27,35 +29,40 @@ final class ContentScanner<K> {
     }
 
     Object next() {
+        return next(0);
+    }
+
+    private Object next(int depth) {
         skipIgnorable();
+        while (position < bytes.length && isStrayDelimiter(bytes[position])) {
+            position++;
+            skipIgnorable();
+        }
         if (position >= bytes.length) {
             return null;
         }
-        var current = bytes[position] & 0xff;
-        return switch (current) {
+        return switch (bytes[position]) {
             case '(' -> literal();
             case '<' -> bytes[position + 1 == bytes.length ? position : position + 1] == (byte) '<'
                 ? skipDictionary() : hex();
-            case '[' -> array();
+            case '[' -> array(depth + 1);
             case '/' -> name();
-            case ']' -> {
-                position++;
-                yield next();
-            }
             default -> wordOrNumber();
         };
     }
 
-    void skipInlineImage() {
+    /** Skips past {@code EI}; false when the image has no end, so the rest of the content was consumed. */
+    boolean skipInlineImage() {
+        // Image data is binary: a % byte in it does not start a comment.
         while (position < bytes.length) {
-            skipIgnorable();
             if (position + 1 < bytes.length && bytes[position] == 'E' && bytes[position + 1] == 'I'
                 && (position + 2 >= bytes.length || isSpace(bytes[position + 2] & 0xff))) {
                 position += 2;
-                return;
+                return true;
             }
             position++;
         }
+        return false;
     }
 
     private void skipIgnorable() {
@@ -158,7 +165,10 @@ final class ContentScanner<K> {
         return output.toByteArray();
     }
 
-    private List<Object> array() {
+    private List<Object> array(int depth) {
+        if (depth > MAXIMUM_ARRAY_DEPTH) {
+            throw new IllegalArgumentException("PDF content array nesting is too deep");
+        }
         position++;
         var values = new ArrayList<Object>();
         while (position < bytes.length) {
@@ -167,7 +177,7 @@ final class ContentScanner<K> {
                 position++;
                 return values;
             }
-            var item = next();
+            var item = next(depth);
             if (item == null) {
                 return values;
             }
@@ -210,10 +220,6 @@ final class ContentScanner<K> {
             position++;
         }
         var length = position - start;
-        if (length == 0) {
-            position++;
-            return next();
-        }
         var first = bytes[start];
         if (first != '+' && first != '-' && first != '.' && (first < '0' || first > '9')) {
             // Cannot be a number, so it is a keyword: classify it without allocating a string.
@@ -232,6 +238,11 @@ final class ContentScanner<K> {
 
     private static boolean isSpace(int value) {
         return value == 0 || value == 9 || value == 10 || value == 12 || value == 13 || value == 32;
+    }
+
+    /** A closing delimiter or brace with nothing to close, which content readers skip. */
+    private static boolean isStrayDelimiter(byte value) {
+        return value == ']' || value == ')' || value == '>' || value == '{' || value == '}';
     }
 
     private static boolean isDelimiter(int value) {

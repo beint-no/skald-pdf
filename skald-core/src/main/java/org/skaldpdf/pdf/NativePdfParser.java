@@ -1101,7 +1101,12 @@ final class NativePdfParser {
             var offset = first + offsets[index];
             require(offset >= first && offset < decoded.length, "Object stream entry is outside the stream");
             var value = parseValue(new Cursor(decoded, offset), 0);
-            objects.putIfAbsent(new CosReference(objectNumbers[index], 0), value);
+            // An incremental update may have moved this object elsewhere; keep only the current revision.
+            var current = locations.get(objectNumbers[index]);
+            if (current == null || current instanceof CompressedLocation sibling
+                && sibling.objectStream() == location.objectStream()) {
+                objects.putIfAbsent(new CosReference(objectNumbers[index], 0), value);
+            }
         }
         var result = objects.get(new CosReference(reference.objectNumber(), 0));
         require(result != null, "Compressed object was not present in its object stream");
@@ -1328,9 +1333,8 @@ final class NativePdfParser {
             cursor.consumeStreamLineEnd();
             var lengthValue = dictionary.get("Length");
             var length = directStreamLength(lengthValue);
-            byte[] bytes;
+            var start = cursor.position();
             if (length >= 0 && cursor.position() + (long) length <= source.length) {
-                bytes = Arrays.copyOfRange(source, cursor.position(), cursor.position() + length);
                 cursor.position(cursor.position() + length);
                 cursor.skipWhitespace();
                 cursor.expectKeyword("endstream");
@@ -1342,11 +1346,11 @@ final class NativePdfParser {
                     && (source[actualEnd - 1] == '\n' || source[actualEnd - 1] == '\r')) {
                     actualEnd--;
                 }
-                bytes = Arrays.copyOfRange(source, cursor.position(), actualEnd);
+                length = actualEnd - start;
                 cursor.position(end);
                 cursor.expectKeyword("endstream");
             }
-            value = CosStream.fromOwned(dictionary, bytes);
+            value = CosStream.view(dictionary, source, start, length);
         }
         if (decryption != null) {
             value = decryption.decrypt(value, object, generation);
