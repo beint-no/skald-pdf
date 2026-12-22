@@ -74,11 +74,6 @@ public final class PdfDrawing {
         }
     }
 
-    public static void fill(PdfDocument document, PdfPage page, Color color, float x, float y, float width,
-                            float height, float opacity) {
-        fillRounded(document, page, color, x, y, width, height, 0, opacity);
-    }
-
     public static void fillRounded(PdfDocument document, PdfPage page, Color color, float x, float y,
                                    float width, float height, float radius, float opacity) {
         if (width <= 0 || height <= 0) {
@@ -156,11 +151,6 @@ public final class PdfDrawing {
         rgb(operators, color).append(" rg\n");
         appendRectPath(operators, cx - radius, cy - radius, radius * 2f, radius * 2f, radius);
         page.append(operators.append("f\nQ\n").toString());
-    }
-
-    public static void borders(PdfDocument document, PdfPage page, Border top, Border right, Border bottom,
-                               Border left, float x, float y, float width, float height) {
-        borders(document, page, top, right, bottom, left, x, y, width, height, 0);
     }
 
     public static void borders(PdfDocument document, PdfPage page, Border top, Border right, Border bottom,
@@ -255,15 +245,6 @@ public final class PdfDrawing {
     public static void image(PdfDocument document, PdfPage page, ImageSource source, float x, float y,
                              float width, float height) {
         source.drawOn(document, page, x, y, width, height);
-    }
-
-    public static void uriLink(PdfPage page, float x, float y, float width, float height, String uri) {
-        link(page, x, y, width, height, uri, 0);
-    }
-
-    public static void link(PdfPage page, float x, float y, float width, float height,
-                            String uri, int destinationPage) {
-        link(page, x, y, width, height, uri, destinationPage, null);
     }
 
     public static void link(PdfPage page, float x, float y, float width, float height,
