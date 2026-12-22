@@ -119,6 +119,7 @@ subprojects {
         useJUnitPlatform()
         workingDir = rootProject.projectDir
         systemProperty("java.awt.headless", "true")
+        outputs.doNotCacheIf("Tests write PDFs outside their declared outputs and read optional local inputs") { true }
     }
 
     val runtimeModules = configurations.getByName("runtimeClasspath")
