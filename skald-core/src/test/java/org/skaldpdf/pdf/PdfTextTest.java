@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PdfTextTest {
@@ -22,6 +24,21 @@ class PdfTextTest {
         var text = PdfText.extract(output.toByteArray());
         assertTrue(text.contains("Invoice 2026-1001"), text);
         assertTrue(text.contains("Net 14 days"), text);
+    }
+
+    @Test
+    void boundsArrayNestingAndSkipsRunsOfStrayDelimiters() {
+        assertEquals("ok", extract("[".repeat(128) + "]".repeat(128) + " n BT (ok) Tj ET"));
+        assertThrows(IllegalArgumentException.class, () -> extract("[".repeat(129) + "]".repeat(129)));
+        assertEquals("ok", extract("] ) > { } ".repeat(100_000) + "BT (ok) Tj ET"));
+    }
+
+    private static String extract(String content) {
+        var output = new ByteArrayOutputStream();
+        try (var pdf = new PdfDocument(new PdfWriter(output))) {
+            pdf.addNewPage(PageSize.A5).append(content);
+        }
+        return PdfText.extract(output.toByteArray()).strip();
     }
 
     private static void show(PdfPage page, PdfFont font, String value, float size, float x, float y) {
