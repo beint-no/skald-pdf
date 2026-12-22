@@ -83,6 +83,31 @@ class PdfOptimizerSafetyTest {
     }
 
     @Test
+    void returnsTheOriginalArrayWhenFormResourcesNestTooDeeply() {
+        var forms = 50_000;
+        var pdf = new StringBuilder("%PDF-1.7\n");
+        var offsets = new StringBuilder();
+        for (int number = 1; number <= forms + 3; number++) {
+            offsets.append(String.format("%010d 00000 n \n", pdf.length()));
+            pdf.append(number).append(" 0 obj\n").append(switch (number) {
+                case 1 -> "<< /Type /Catalog /Pages 2 0 R >>";
+                case 2 -> "<< /Type /Pages /Count 1 /Kids [3 0 R] >>";
+                case 3 -> "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << /XObject << /F 4 0 R >> >> >>";
+                default -> "<< /Subtype /Form /BBox [0 0 1 1] /Resources << "
+                    + (number < forms + 3 ? "/XObject << /F " + (number + 1) + " 0 R >>" : "")
+                    + " >> /Length 0 >>\nstream\n\nendstream";
+            }).append("\nendobj\n");
+        }
+        var xref = pdf.length();
+        pdf.append("xref\n1 ").append(forms + 3).append('\n').append(offsets)
+            .append("trailer\n<< /Size ").append(forms + 4).append(" /Root 1 0 R >>\nstartxref\n")
+            .append(xref).append("\n%%EOF\n");
+        var source = pdf.toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
+        assertSame(source, PdfOptimizer.recompress(source, TEST_OPTIONS));
+    }
+
+    @Test
     void leavesDocumentsWithTrailingFlateDataByteForByteUntouched() throws Exception {
         var source = pdfWithTrailingFlateContent();
         try (var document = new PdfDocument(new PdfReader(source))) {
