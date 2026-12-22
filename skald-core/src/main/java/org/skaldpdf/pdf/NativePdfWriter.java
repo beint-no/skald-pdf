@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -33,6 +34,8 @@ final class NativePdfWriter {
     private static final byte[] ENDSTREAM = "\nendstream".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] ENDOBJ = "\nendobj\n".getBytes(StandardCharsets.US_ASCII);
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
+    /** Imported references nested deeper than this are written afterwards, so long chains cannot exhaust the stack. */
+    private static final int MAXIMUM_IMPORT_NESTING = 256;
     private static final Set<String> SKIPPED_IMPORTED_PAGE_KEYS = Set.of(
         "Type", "Parent", "MediaBox", "CropBox", "Resources", "Contents",
         "StructParents", "Annots", "AA", "JS", "PresSteps"
@@ -123,6 +126,7 @@ final class NativePdfWriter {
                     .append(importer.direct(entry.getValue()));
             }
         });
+        importer.finish();
         objects.trailerEntries = trailer.toString();
         var candidate = new ByteArrayOutputStream();
         writeObjects(objects, candidate, compression.brotli() || experimentalJpegXl ? HEADER : source.canonicalHeader());
@@ -259,6 +263,7 @@ final class NativePdfWriter {
             }
             objects.set(pageObjects.get(index), pageBody);
         }
+        importers.values().forEach(ImportContext::finish);
         objects.set(pagesObject, ascii(format("<< /Type /Pages /Count %d /Kids [%s] >>",
             pageObjects.size(), references(pageObjects))));
 
@@ -1235,6 +1240,8 @@ final class NativePdfWriter {
         private final ObjectStore target;
         private final Revision6Encryption encryption;
         private final Map<CosReference, Integer> objects = new LinkedHashMap<>();
+        private final ArrayDeque<CosReference> deferred = new ArrayDeque<>();
+        private int nesting;
 
         ImportContext(NativePdfParser source, ObjectStore target, Revision6Encryption encryption) {
             this.source = source;
@@ -1298,7 +1305,9 @@ final class NativePdfWriter {
                 }
                 case CosArray array -> {
                     var result = new StringBuilder("[");
+                    nesting++;
                     array.values().forEach(item -> result.append(direct(item)).append(' '));
+                    nesting--;
                     yield result.append(']').toString();
                 }
                 case CosDictionary dictionary -> directDictionary(dictionary);
@@ -1309,9 +1318,11 @@ final class NativePdfWriter {
 
         private String directDictionary(CosDictionary dictionary) {
             var result = new StringBuilder("<<");
+            nesting++;
             dictionary.values().entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry ->
                 result.append(" /").append(name(entry.getKey())).append(' ')
                     .append(direct(entry.getValue())));
+            nesting--;
             return result.append(" >>").toString();
         }
 
@@ -1322,12 +1333,27 @@ final class NativePdfWriter {
             }
             var object = target.reserve();
             objects.put(reference, object);
-            var value = source.resolve(reference);
-            target.set(object, switch (value) {
-                case CosStream stream -> rawStream(stream);
-                default -> ascii(direct(value));
-            });
+            if (nesting >= MAXIMUM_IMPORT_NESTING) {
+                deferred.add(reference);
+            } else {
+                write(reference, object);
+            }
             return object;
+        }
+
+        private void write(CosReference reference, int object) {
+            nesting++;
+            var value = source.resolve(reference);
+            target.set(object, value instanceof CosStream stream ? rawStream(stream) : ascii(direct(value)));
+            nesting--;
+        }
+
+        /** Writes the references that were nested too deeply to write in place. */
+        void finish() {
+            while (!deferred.isEmpty()) {
+                var reference = deferred.removeFirst();
+                write(reference, objects.get(reference));
+            }
         }
 
         private byte[] rawStream(CosStream stream) {
@@ -1423,6 +1449,8 @@ final class NativePdfWriter {
         private final int compressionLevel;
         private final Compression compression;
         private final CosDictionary catalog;
+        private final ArrayDeque<CosReference> deferred = new ArrayDeque<>();
+        private int nesting;
 
         CanonicalImportContext(NativePdfParser source, ObjectStore target,
                                IdentityHashMap<CosValue.CosStream, CosValue.CosStream> replacements,
@@ -1460,7 +1488,7 @@ final class NativePdfWriter {
             if (existing != null) {
                 return existing;
             }
-            var value = reference.equals(source.catalogReference()) ? catalog : source.resolve(reference);
+            var value = value(reference);
             if (deduplicateImagesLosslessly && value instanceof CosValue.CosStream stream
                 && source.safeToDeduplicateImage(stream)) {
                 var body = rawStream(replacement(stream));
@@ -1496,9 +1524,31 @@ final class NativePdfWriter {
             }
             var object = target.reserve();
             objects.put(reference, object);
-            target.set(object, value instanceof CosValue.CosStream stream
-                ? rawStream(replacement(stream)) : ascii(direct(value)));
+            if (nesting >= MAXIMUM_IMPORT_NESTING) {
+                deferred.add(reference);
+            } else {
+                write(value, object);
+            }
             return object;
+        }
+
+        private CosValue value(CosReference reference) {
+            return reference.equals(source.catalogReference()) ? catalog : source.resolve(reference);
+        }
+
+        private void write(CosValue value, int object) {
+            nesting++;
+            target.set(object, value instanceof CosStream stream
+                ? rawStream(replacement(stream)) : ascii(direct(value)));
+            nesting--;
+        }
+
+        /** Writes the references that were nested too deeply to write in place. */
+        void finish() {
+            while (!deferred.isEmpty()) {
+                var reference = deferred.removeFirst();
+                write(value(reference), objects.get(reference));
+            }
         }
 
         Map<CosValue.CosReference, CosValue.CosReference> referenceAliases() {
@@ -1540,7 +1590,9 @@ final class NativePdfWriter {
                 case CosValue.CosString string -> "<" + hex(string.bytes()) + ">";
                 case CosValue.CosArray array -> {
                     var result = new StringBuilder("[");
+                    nesting++;
                     array.values().forEach(item -> result.append(direct(item)).append(' '));
+                    nesting--;
                     yield result.append(']').toString();
                 }
                 case CosValue.CosDictionary dictionary -> directDictionary(dictionary);
@@ -1551,9 +1603,11 @@ final class NativePdfWriter {
 
         private String directDictionary(CosValue.CosDictionary dictionary) {
             var result = new StringBuilder("<<");
+            nesting++;
             dictionary.values().entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry ->
                 result.append(" /").append(name(entry.getKey())).append(' ')
                     .append(direct(entry.getValue())));
+            nesting--;
             return result.append(" >>").toString();
         }
 

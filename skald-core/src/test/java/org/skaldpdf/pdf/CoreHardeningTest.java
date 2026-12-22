@@ -8,10 +8,13 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -208,6 +211,49 @@ class CoreHardeningTest {
         var pages = new NativePdfParser(original.toByteArray()).pages();
         assertEquals(PageSize.A4.getWidth(), pages.get(0).pageSize().getWidth(), 0.01f);
         assertEquals(300f, pages.get(1).pageSize().getWidth(), 0.01f);
+    }
+
+    @Test
+    void importsLongReferenceChainsWithoutExhaustingTheStack() {
+        var length = 20_000;
+        var pdf = new StringBuilder("%PDF-1.7\n");
+        var offsets = new ArrayList<Integer>();
+        var bodies = new ArrayList<>(List.of(
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << >> /PieceInfo 4 0 R >>"));
+        for (int index = 0; index < length; index++) {
+            bodies.add("<< /Index " + index + (index + 1 < length ? " /Next " + (5 + index) + " 0 R" : "") + " >>");
+        }
+        for (int index = 0; index < bodies.size(); index++) {
+            offsets.add(pdf.length());
+            pdf.append(index + 1).append(" 0 obj\n").append(bodies.get(index)).append("\nendobj\n");
+        }
+        var xref = pdf.length();
+        pdf.append("xref\n1 ").append(bodies.size()).append('\n');
+        offsets.forEach(offset -> pdf.append(String.format("%010d 00000 n \n", offset)));
+        pdf.append("trailer\n<< /Size ").append(bodies.size() + 1).append(" /Root 1 0 R >>\nstartxref\n")
+            .append(xref).append("\n%%EOF\n");
+        var source = pdf.toString().getBytes(StandardCharsets.US_ASCII);
+
+        var copied = new ByteArrayOutputStream();
+        try (var input = new PdfDocument(new PdfReader(source)); var output = new PdfDocument(new PdfWriter(copied))) {
+            output.copyPagesFrom(input, 1, 1);
+        }
+        var canonical = new ByteArrayOutputStream();
+        try (var document = new PdfDocument(new PdfReader(source), new PdfWriter(canonical))) {
+            document.compressImportedStreamsLosslessly();
+        }
+        for (var result : List.of(copied, canonical)) {
+            var parser = new NativePdfParser(result.toByteArray());
+            var next = parser.pages().getFirst().dictionary().get("PieceInfo");
+            for (int index = 0; index < length; index++) {
+                var item = (CosValue.CosDictionary) parser.resolve(next);
+                assertEquals(new CosValue.CosNumber(Integer.toString(index)), item.get("Index"));
+                next = item.get("Next");
+            }
+            assertNull(next);
+        }
     }
 
     private static byte[] minimalPdf(int rotate, String mediaBox, String cropBox) {
