@@ -1182,7 +1182,7 @@ final class NativePdfWriter {
         return String.format(Locale.ROOT, template, arguments);
     }
 
-    private static String name(String value) {
+    static String name(String value) {
         var needsEscape = false;
         for (int index = 0; index < value.length(); index++) {
             var ch = value.charAt(index);

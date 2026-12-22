@@ -124,7 +124,7 @@ public final class IncrementalUpdate {
     private static String dictionaryBody(java.util.Map<String, CosValue> values) {
         var result = new StringBuilder();
         values.entrySet().stream().sorted(java.util.Map.Entry.comparingByKey()).forEach(entry ->
-            result.append('/').append(entry.getKey()).append(' ')
+            result.append('/').append(NativePdfWriter.name(entry.getKey())).append(' ')
                 .append(direct(entry.getValue())).append(' '));
         return result.toString();
     }
@@ -134,7 +134,7 @@ public final class IncrementalUpdate {
             case CosNull ignored -> "null";
             case CosBoolean bool -> Boolean.toString(bool.value());
             case CosNumber number -> number.lexicalValue();
-            case CosName name -> "/" + name.value();
+            case CosName name -> "/" + NativePdfWriter.name(name.value());
             case CosString string -> "<" + hex(string.bytes()) + ">";
             case CosArray array -> {
                 var result = new StringBuilder("[");
@@ -143,7 +143,7 @@ public final class IncrementalUpdate {
             }
             case CosDictionary dictionary -> "<< " + dictionaryBody(dictionary.values()) + " >>";
             case CosStream ignored -> throw new IllegalArgumentException("A stream cannot be inlined");
-            case CosReference reference -> reference.objectNumber() + " 0 R";
+            case CosReference reference -> reference.objectNumber() + " " + reference.generation() + " R";
         };
     }
 
