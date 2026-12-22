@@ -94,7 +94,7 @@ BankID, or appear on the EU Trusted List.
 
 | Capability | Skald `skald-sign` | ReAI today | Scrive |
 |---|---|---|---|
-| Generate the invoice PDF | Yes | Yes (iText) | No |
+| Generate the invoice PDF | Yes | Yes (Skald) | No |
 | Byte-range integrity seal (PAdES-B-B) | Yes | Not yet | Yes |
 | Viewer-visible signature dictionary | Yes | No | Yes |
 | Qualified certificate / QSCD / QTSP | **No** | **No** | Yes, when that product path is used |

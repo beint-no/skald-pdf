@@ -148,8 +148,9 @@ public final class OptimizeOptions {
 
     /**
      * Images whose largest placement on the page exceeds this resolution are
-     * downsampled to {@link #downsampleToPixelsPerInch()}; 0 disables it. Images
-     * with a preserved soft mask or any use that cannot be followed keep their size.
+     * downsampled to {@link #downsampleToPixelsPerInch()}; 0 disables it. A soft mask
+     * that belongs to one image is resampled with it. Images with any other preserved
+     * soft mask or any use that cannot be followed keep their size.
      */
     public int downsampleAbovePixelsPerInch() {
         return downsampleAbovePixelsPerInch;
