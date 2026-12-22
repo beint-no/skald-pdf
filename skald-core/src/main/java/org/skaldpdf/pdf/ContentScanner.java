@@ -51,16 +51,18 @@ final class ContentScanner<K> {
         };
     }
 
-    void skipInlineImage() {
+    /** Skips past {@code EI}; false when the image has no end, so the rest of the content was consumed. */
+    boolean skipInlineImage() {
+        // Image data is binary: a % byte in it does not start a comment.
         while (position < bytes.length) {
-            skipIgnorable();
             if (position + 1 < bytes.length && bytes[position] == 'E' && bytes[position + 1] == 'I'
                 && (position + 2 >= bytes.length || isSpace(bytes[position + 2] & 0xff))) {
                 position += 2;
-                return;
+                return true;
             }
             position++;
         }
+        return false;
     }
 
     private void skipIgnorable() {

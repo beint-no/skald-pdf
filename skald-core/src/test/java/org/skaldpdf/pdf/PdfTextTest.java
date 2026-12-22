@@ -33,6 +33,11 @@ class PdfTextTest {
         assertEquals("ok", extract("] ) > { } ".repeat(100_000) + "BT (ok) Tj ET"));
     }
 
+    @Test
+    void readsTextAfterAnInlineImageWhoseDataContainsAPercentByte() {
+        assertEquals("ok", extract("BI /W 1 /H 1 /BPC 8 /CS /G ID % EI BT (ok) Tj ET"));
+    }
+
     private static String extract(String content) {
         var output = new ByteArrayOutputStream();
         try (var pdf = new PdfDocument(new PdfWriter(output))) {
