@@ -188,6 +188,28 @@ class CoreHardeningTest {
         }
     }
 
+    @Test
+    void readsTheCurrentRevisionOfAnObjectSupersededInItsObjectStream() {
+        var original = new ByteArrayOutputStream();
+        try (var doc = new PdfDocument(new PdfWriter(original))) {
+            doc.addNewPage(PageSize.A4);
+            doc.addNewPage(PageSize.A4);
+        }
+        var parser = new NativePdfParser(original.toByteArray());
+        var number = parser.pages().get(1).reference().objectNumber();
+        // Resolving the first page unpacks the object stream that still holds the old second page.
+        var update = number + " 0 obj\n<< /Type /Page /MediaBox [0 0 300 400] /Resources << >> >>\nendobj\n";
+        var trailer = "xref\n" + number + " 1\n" + String.format("%010d 00000 n \n", original.size())
+            + "trailer\n<< /Size " + (parser.maximumObjectNumber() + 1)
+            + " /Root " + parser.catalogReference().objectNumber() + " 0 R /Prev " + parser.startXref()
+            + " >>\nstartxref\n" + (original.size() + update.length()) + "\n%%EOF\n";
+        original.writeBytes((update + trailer).getBytes(StandardCharsets.US_ASCII));
+
+        var pages = new NativePdfParser(original.toByteArray()).pages();
+        assertEquals(PageSize.A4.getWidth(), pages.get(0).pageSize().getWidth(), 0.01f);
+        assertEquals(300f, pages.get(1).pageSize().getWidth(), 0.01f);
+    }
+
     private static byte[] minimalPdf(int rotate, String mediaBox, String cropBox) {
         var out = new StringBuilder();
         out.append("%PDF-1.7\n");

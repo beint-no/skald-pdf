@@ -1101,7 +1101,12 @@ final class NativePdfParser {
             var offset = first + offsets[index];
             require(offset >= first && offset < decoded.length, "Object stream entry is outside the stream");
             var value = parseValue(new Cursor(decoded, offset), 0);
-            objects.putIfAbsent(new CosReference(objectNumbers[index], 0), value);
+            // An incremental update may have moved this object elsewhere; keep only the current revision.
+            var current = locations.get(objectNumbers[index]);
+            if (current == null || current instanceof CompressedLocation sibling
+                && sibling.objectStream() == location.objectStream()) {
+                objects.putIfAbsent(new CosReference(objectNumbers[index], 0), value);
+            }
         }
         var result = objects.get(new CosReference(reference.objectNumber(), 0));
         require(result != null, "Compressed object was not present in its object stream");
