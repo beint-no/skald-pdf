@@ -10,8 +10,8 @@ Skald publishes `skald-core`, `skald-brotli`, `skald-fonts`, `skald-layout`,
 
 ## Secrets
 
-Do not put tokens or the private signing key in the repository. Set these
-environment variables in the shell or CI environment:
+Do not put tokens or the private signing key in the repository. GitHub Actions
+reads these secrets from its `maven-central` environment:
 
 ```text
 MAVEN_CENTRAL_USERNAME

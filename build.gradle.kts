@@ -193,9 +193,7 @@ subprojects {
 }
 
 fun Project.hasInMemorySigningKey(): Boolean {
-    return providers.gradleProperty("signingInMemoryKey").orNull?.isNotBlank() == true
-        || System.getenv("SIGNING_IN_MEMORY_KEY")?.isNotBlank() == true
-        || System.getenv("ORG_GRADLE_PROJECT_signingInMemoryKey")?.isNotBlank() == true
+    return !providers.gradleProperty("signingInMemoryKey").orNull.isNullOrBlank()
 }
 
 tasks.named("build") {
