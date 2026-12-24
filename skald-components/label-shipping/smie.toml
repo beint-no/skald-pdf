@@ -1,0 +1,7 @@
+api_deps = [":skald-layout"]
+deps = [":skald-barcode"]
+test_deps = ["pdfbox", "zxing", "zxing-javase"]
+
+[publish]
+name = "Skald Shipping Label"
+description = "100\u00d7150 mm shipping label with address and tracking"

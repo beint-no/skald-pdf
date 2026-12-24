@@ -1,0 +1,7 @@
+api_deps = [":skald-core"]
+deps = [":skald-fonts"]
+test_deps = [":skald-barcode", ":skald-image", ":skald-label-sticker", ":skald-label-shipping", ":skald-invoice-no", ":skald-packing-slip-no", ":skald-reminder-no", ":skald-statement-no", ":skald-receipt-no", ":skald-purchase-order-no", ":skald-sign", "pdfbox", "zxing", "zxing-javase"]
+
+[publish]
+name = "Skald Layout"
+description = "Flow layout and high-level document API for Skald PDF"

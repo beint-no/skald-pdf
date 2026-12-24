@@ -1,0 +1,7 @@
+api_deps = [":skald-invoice-no"]
+deps = [":skald-barcode"]
+test_deps = ["pdfbox", "zxing", "zxing-javase"]
+
+[publish]
+name = "Skald Norwegian Packing Slip"
+description = "Norwegian packing slip and delivery note"

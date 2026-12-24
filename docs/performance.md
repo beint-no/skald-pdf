@@ -72,18 +72,18 @@ idempotence. Private customer documents are never copied into the repository.
 
 ## Generation harness
 
-Run `./gradlew :skald-layout:performanceBenchmark` for an opt-in throughput and
-allocation probe covering text measurement, ReAI-style invoices, Ecomtools
+Run `smie test skald-layout --main org.skaldpdf.PerformanceBenchmark` for an opt-in
+throughput and allocation probe covering text measurement, ReAI-style invoices, Ecomtools
 stickers, 1,000-row reports, parsing, and extraction. It uses a one-second warmup
-and three one-second measurement windows per scenario, with a fixed 512 MiB heap.
+and three one-second measurement windows per scenario.
 Run it in multiple fresh JVMs on an otherwise idle machine; it is not a CI timing
 assertion or a substitute for application profiling. Allocation counters cover
 the calling Java thread, not native codec memory.
 
 Select individual scenarios with, for example,
-`./gradlew :skald-layout:performanceBenchmark --args="parse-report extract-report"`.
+`smie test skald-layout --main org.skaldpdf.PerformanceBenchmark -- parse-report extract-report`.
 
-Run `./gradlew :skald-core:importPerformanceBenchmark` to measure inspection,
+Run `smie test skald-core --main org.skaldpdf.pdf.ImportPerformanceBenchmark` to measure inspection,
 graph hashing and canonical rewriting of a synthetic 32-page PDF sharing one
 JPEG.
 

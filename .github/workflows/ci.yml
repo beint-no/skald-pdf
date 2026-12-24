@@ -27,19 +27,20 @@ jobs:
         with:
           distribution: corretto
           java-version: '27'
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-disabled: true
+      - name: Install Smie
+        run: scripts/install-smie.sh
       - name: Install PDF validator and optional codecs
         run: |
           sudo apt-get update
           sudo apt-get install --yes qpdf libjxl-dev libjxl-tools libbrotli-dev brotli
-      - name: Build, test, and verify Maven publications
+      - name: Build, test, and pack the release
         env:
           SKALD_JXL: /usr/lib/x86_64-linux-gnu/libjxl.so
           SKALD_REQUIRE_JXL_TESTS: "1"
           SKALD_REQUIRE_BROTLI_TESTS: "1"
-        run: ./gradlew clean build publishToMavenLocal
+        run: |
+          smie bundle --locked
+          python3 scripts/check-dependencies.py
       - name: Check PDF syntax
         run: find build/use-case-pdfs -maxdepth 1 -name '*.pdf' -print0 | xargs -0 -n1 qpdf --check
       - name: Validate PDF 2.0 object model

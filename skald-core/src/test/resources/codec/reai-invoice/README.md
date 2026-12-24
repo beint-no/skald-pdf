@@ -55,7 +55,7 @@ variants with quality 11 and window 22. It does not regenerate the application
 layout or require private ReAI code. From the repository root:
 
 ```sh
-./gradlew :skald-core:test --tests '*InvoiceCodecFixtureTest'
+smie test skald-core --filter '.*InvoiceCodecFixtureTest'
 ```
 
 These files can also validate predictor decoding in other libraries: both Brotli

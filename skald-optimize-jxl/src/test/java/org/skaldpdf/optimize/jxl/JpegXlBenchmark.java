@@ -62,7 +62,7 @@ public final class JpegXlBenchmark {
         }
         if (inputs.isEmpty()) throw new IllegalArgumentException("No eligible DeviceRGB images");
         var policies =
-                Boolean.getBoolean("skald.benchmark.losslessOnly")
+                args.length > 1 && args[1].equals("lossless-only")
                         ? List.of(JpegXlOptions.lossless())
                         : List.of(
                                 JpegXlOptions.lossless(),

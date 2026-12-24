@@ -1,0 +1,15 @@
+api_deps = [":skald-optimize", "no.beint.glimt:jpegli:0.10.2"]
+runtime_only = ["no.beint.glimt:jpeg:0.10.2", "no.beint.glimt:resize:0.10.2"]
+test_deps = ["pdfbox"]
+test_runtime_only = [
+  "no.beint.glimt:jpegli-macos-arm64:0.10.2",
+  "no.beint.glimt:jpeg-macos-arm64:0.10.2",
+  "no.beint.glimt:resize-macos-arm64:0.10.2",
+  "no.beint.glimt:jpegli-linux-x64-glibc:0.10.2",
+  "no.beint.glimt:jpeg-linux-x64-glibc:0.10.2",
+  "no.beint.glimt:resize-linux-x64-glibc:0.10.2",
+]
+
+[publish]
+name = "Skald Optimize JPEGli"
+description = "Optional JPEGli image encoder for Skald PDF optimization"

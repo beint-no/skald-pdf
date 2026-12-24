@@ -1,0 +1,7 @@
+api_deps = [":skald-layout"]
+deps = [":skald-fonts", ":skald-barcode"]
+test_deps = [":skald-image", "pdfbox", "zxing", "zxing-javase"]
+
+[publish]
+name = "Skald Norwegian Invoice"
+description = "Opinionated Norwegian invoice theme (faktura, kreditnota, tilbud, ordrebekreftelse)"

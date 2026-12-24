@@ -1,0 +1,5 @@
+test_deps = [":skald-fonts", ":skald-image", "pdfbox"]
+
+[publish]
+name = "Skald Core"
+description = "Native PDF 2.0 writing, reading, custom fonts, prepared images, and composition"

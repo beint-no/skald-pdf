@@ -17,8 +17,7 @@ Run the opt-in corpus test against either directory:
 ```shell
 SKALD_PDF_CORPUS=benchmark-corpus/largest-250 \
 SKALD_PDF_OUTPUT_CORPUS=benchmark-corpus/optimized-largest-250 \
-  ./gradlew :skald-optimize-jpegli:test \
-  --tests '*PdfCorpusBenchmarkTest'
+  smie test skald-optimize-jpegli --filter '.*PdfCorpusBenchmarkTest'
 ```
 
 If `SKALD_PDF_CORPUS` is unset and `benchmark-corpus/largest-250` exists, the

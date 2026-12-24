@@ -1,0 +1,13 @@
+api_deps = [":skald-core"]
+test_deps = [":skald-fonts", ":skald-image", ":skald-optimize", "pdfbox"]
+javac_args = ["-Xlint:-restricted"]
+test_resource_dirs = ["src/test/resources", "../skald-core/src/test/resources"]
+
+[publish]
+name = "Skald Brotli"
+description = "Optional bounded native Brotli encoding and decoding for PDF 2.0 streams"
+
+[[test_runs]]
+name = "without-native-libraries"
+classes = ".*MissingNativeLibrariesTest"
+env = { SKALD_BROTLI_DEC = "/skald-test-missing/libbrotlidec", SKALD_BROTLI_ENC = "/skald-test-missing/libbrotlienc" }

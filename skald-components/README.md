@@ -56,7 +56,7 @@ shipping fields.
 
 1. Create `skald-components/<kind>-<name>/` with its own `module-info`
    and tests that decode or fingerprint the output.
-2. `include` it in `settings.gradle.kts` and map `projectDir`.
+2. Add it to `modules`, `module_dirs` and `[publish]` in the root `smie.toml`.
 3. Keep the Maven name `skald-<kind>-<name>` so a clothing printer never
    downloads a shipping label or an invoice.
 4. Document themes are not labels. Print stock is not an invoice.
