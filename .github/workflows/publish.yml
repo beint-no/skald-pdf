@@ -41,7 +41,7 @@ jobs:
             -e SKALD_REQUIRE_JXL_TESTS=1 \
             -e SKALD_REQUIRE_BROTLI_TESTS=1 \
             amazoncorretto:27-alpine-jdk \
-            sh -eu -c 'apk add --no-cache bash curl fontconfig freetype font-dejavu git gnupg qpdf libjxl-dev libjxl-tools brotli-dev brotli && exec bash -euo pipefail' <<'EOF'
+            sh -eu -c 'apk add --no-cache bash curl fontconfig freetype font-dejavu git gnupg python3 qpdf libjxl-dev libjxl-tools brotli-dev brotli && exec bash -euo pipefail' <<'EOF'
           trap 'rm -rf /work/.smie /work/build' EXIT
           git config --global --add safe.directory /work
           /opt/smie/smie publish --locked
