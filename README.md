@@ -95,7 +95,7 @@ dependencies {
 To install a source checkout locally:
 
 ```shell
-./gradlew clean build publishToMavenLocal
+smie publish --local
 ```
 
 For a modular application:
@@ -296,7 +296,7 @@ See [module layers](docs/modules.md),
 ## Verify generated PDFs
 
 ```shell
-./gradlew clean build
+smie check
 scripts/validate-pdf2.sh build/use-case-pdfs
 ```
 

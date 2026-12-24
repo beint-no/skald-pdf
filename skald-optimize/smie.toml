@@ -1,0 +1,7 @@
+api_deps = [":skald-core"]
+deps = [":skald-image"]
+test_deps = ["pdfbox"]
+
+[publish]
+name = "Skald Optimize"
+description = "Optional recompression of image XObjects already stored in a received PDF"

@@ -40,13 +40,13 @@ invoice. Maximum offers better size at a real latency cost. Already-compressed
 JPEG images remain JPEG in this benchmark; Brotli does not recompress them.
 
 ```sh
-./gradlew :skald-layout:test --rerun-tasks
-./gradlew :skald-brotli:compressionBenchmark
-./gradlew :skald-brotli:compressionBenchmark \
-  -PbenchmarkCorpus=skald-core/src/test/resources/codec/reai-invoice/reai-invoice-flate.pdf
+smie test skald-layout --no-cache
+smie test skald-brotli --main org.skaldpdf.brotli.PdfCompressionBenchmark
+smie test skald-brotli --main org.skaldpdf.brotli.PdfCompressionBenchmark -- \
+  skald-core/src/test/resources/codec/reai-invoice/reai-invoice-flate.pdf
 ```
 
-The task writes `build/benchmarks/brotli-compression.csv`. The optional input may
+The benchmark writes `build/benchmarks/brotli-compression.csv`. The optional input may
 be a directory or a single PDF. Do not commit private corpora or their outputs.
 
 ## JPEG XL images and complete image-only PDFs
@@ -85,14 +85,12 @@ in rounding; exact original JPEG byte reconstruction is independently tested
 with `djxl`. Originally lossless raster samples are tested for exact equality.
 
 ```sh
-./gradlew :skald-optimize-jxl:imageBenchmark \
-  -PbenchmarkCorpus=/path/to/local/pdf-corpus
+smie test skald-optimize-jxl --main org.skaldpdf.optimize.jxl.JpegXlBenchmark -- /path/to/local/pdf-corpus
 # Faster check of the default reversible policy only:
-./gradlew :skald-optimize-jxl:imageBenchmark \
-  -PbenchmarkCorpus=/path/to/local/pdf-corpus -PbenchmarkLosslessOnly=true
+smie test skald-optimize-jxl --main org.skaldpdf.optimize.jxl.JpegXlBenchmark -- /path/to/local/pdf-corpus lossless-only
 ```
 
-The task writes aggregate, non-identifying rows to
+The benchmark writes aggregate, non-identifying rows to
 `build/benchmarks/jpeg-xl-images.csv`. Whole-PDF sizes are measured through the
 optimizer; reported timings cover image encoding/validation, not the complete
 optimizer operation. A final focused reversible-only run after profile/resource hardening measured

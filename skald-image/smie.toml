@@ -1,0 +1,7 @@
+api_deps = [":skald-core"]
+test_deps = ["pdfbox"]
+javac_args = ["-Xlint:-restricted"]
+
+[publish]
+name = "Skald Image"
+description = "Optional JDK and native decoding, scaling, and photo ingest for Skald PDF"

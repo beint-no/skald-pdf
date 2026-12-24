@@ -125,7 +125,7 @@ They are not downloaded during the build; verify each document's own license
 before copying it into another repository.
 
 ```sh
-SKALD_REQUIRE_BROTLI_TESTS=1 ./gradlew :skald-brotli:check
+SKALD_REQUIRE_BROTLI_TESTS=1 smie test skald-brotli
 ```
 
 The tests generate a small viewer corpus in `build/brotli-pdfs`, also uploaded

@@ -1,0 +1,5 @@
+api_deps = [":skald-core"]
+
+[publish]
+name = "Skald Fonts"
+description = "Lazily loaded Skald Sans faces for Skald PDF"

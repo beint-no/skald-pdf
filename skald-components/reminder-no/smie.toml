@@ -1,0 +1,6 @@
+api_deps = [":skald-invoice-no"]
+test_deps = ["pdfbox"]
+
+[publish]
+name = "Skald Norwegian Reminder"
+description = "Norwegian payment reminder and collection notice"

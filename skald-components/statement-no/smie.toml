@@ -1,0 +1,6 @@
+api_deps = [":skald-invoice-no"]
+test_deps = ["pdfbox"]
+
+[publish]
+name = "Skald Norwegian Statement"
+description = "Norwegian statement of account"

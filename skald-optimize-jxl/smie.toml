@@ -1,0 +1,6 @@
+api_deps = [":skald-optimize", ":skald-image"]
+test_deps = [":skald-fonts", ":skald-brotli", "pdfbox"]
+
+[publish]
+name = "Skald Experimental JPEG XL Optimizer"
+description = "Experimental JPEG XL encoding for received PDF images"

@@ -1,0 +1,6 @@
+api_deps = [":skald-core"]
+deps = [":skald-fonts"]
+
+[publish]
+name = "Skald Barcode"
+description = "Immutable EAN-13, UPC-A, Code 128, GS1-128, and QR symbols for Skald PDF"

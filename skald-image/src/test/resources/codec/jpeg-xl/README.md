@@ -41,5 +41,5 @@ PY
 From the repository root, with libjxl installed:
 
 ```sh
-SKALD_REQUIRE_JXL_TESTS=1 ./gradlew :skald-image:test --tests '*JpegXlFixtureTest'
+SKALD_REQUIRE_JXL_TESTS=1 smie test skald-image --filter '.*JpegXlFixtureTest'
 ```

@@ -1,0 +1,7 @@
+api_deps = [":skald-core"]
+deps = [":skald-fonts", ":skald-barcode"]
+test_deps = ["pdfbox", "zxing", "zxing-javase"]
+
+[publish]
+name = "Skald Clothing Sticker"
+description = "93\u00d735 mm clothing EAN-13 sticker print stock"

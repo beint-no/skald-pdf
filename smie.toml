@@ -1,0 +1,76 @@
+[workspace]
+name = "skald-pdf"
+group = "no.beint.skaldpdf"
+version = "1.26.2"
+modules = [
+  "skald-barcode",
+  "skald-brotli",
+  "skald-core",
+  "skald-fonts",
+  "skald-image",
+  "skald-invoice-no",
+  "skald-label-shipping",
+  "skald-label-sticker",
+  "skald-layout",
+  "skald-optimize",
+  "skald-optimize-jpegli",
+  "skald-optimize-jxl",
+  "skald-packing-slip-no",
+  "skald-purchase-order-no",
+  "skald-receipt-no",
+  "skald-reminder-no",
+  "skald-sign",
+  "skald-statement-no",
+]
+
+[workspace.module_dirs]
+"skald-invoice-no" = "skald-components/invoice-no"
+"skald-label-shipping" = "skald-components/label-shipping"
+"skald-label-sticker" = "skald-components/label-sticker"
+"skald-packing-slip-no" = "skald-components/packing-slip-no"
+"skald-purchase-order-no" = "skald-components/purchase-order-no"
+"skald-receipt-no" = "skald-components/receipt-no"
+"skald-reminder-no" = "skald-components/reminder-no"
+"skald-statement-no" = "skald-components/statement-no"
+
+[defaults]
+api_deps = ["org.jspecify:jspecify:1.0.1"]
+javac_args = ["-Xlint:all", "-Werror"]
+test_deps = ["org.junit.jupiter:junit-jupiter"]
+test_jvm_args = ["-Djava.awt.headless=true"]
+test_working_dir = "root"
+
+[dependencies]
+pdfbox = "org.apache.pdfbox:pdfbox:3.0.8"
+zxing = "com.google.zxing:core:3.6.0"
+zxing-javase = "com.google.zxing:javase:3.6.0"
+
+[boms]
+junit = "org.junit:junit-bom:6.1.3"
+
+[publish]
+developer = "Beint"
+url = "https://github.com/beint-no/skald-pdf"
+modules = [
+  "skald-barcode",
+  "skald-brotli",
+  "skald-core",
+  "skald-fonts",
+  "skald-image",
+  "skald-invoice-no",
+  "skald-label-shipping",
+  "skald-label-sticker",
+  "skald-layout",
+  "skald-optimize",
+  "skald-optimize-jpegli",
+  "skald-optimize-jxl",
+  "skald-packing-slip-no",
+  "skald-purchase-order-no",
+  "skald-receipt-no",
+  "skald-reminder-no",
+  "skald-sign",
+  "skald-statement-no",
+]
+
+[publish.licenses]
+"Apache License, Version 2.0" = "https://www.apache.org/licenses/LICENSE-2.0.txt"

@@ -17,7 +17,6 @@ reads these secrets from its `maven-central` environment:
 MAVEN_CENTRAL_USERNAME
 MAVEN_CENTRAL_PASSWORD
 SIGNING_IN_MEMORY_KEY
-SIGNING_IN_MEMORY_KEY_ID
 SIGNING_IN_MEMORY_KEY_PASSWORD
 ```
 
@@ -26,7 +25,7 @@ Generate a Central Portal user token at
 
 ## Release
 
-Set the version in `build.gradle.kts`, merge the change to `main`, and push a
+Set the version in `smie.toml`, merge the change to `main`, and push a
 matching tag:
 
 ```shell
@@ -34,5 +33,5 @@ git tag v1.13.0
 git push origin v1.13.0
 ```
 
-GitHub Actions verifies that the tag matches the Gradle version, then builds
+GitHub Actions verifies that the tag matches the version in `smie.toml`, then builds
 and publishes that exact tagged commit. No local Maven credentials are needed.

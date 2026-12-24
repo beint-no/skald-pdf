@@ -1,0 +1,6 @@
+api_deps = [":skald-core"]
+test_deps = ["pdfbox"]
+
+[publish]
+name = "Skald Sign"
+description = "Optional PKCS#7/CMS PAdES-B-B sealing for Skald PDF documents"
