@@ -1,13 +1,10 @@
-api_deps = [":skald-optimize", "no.beint.glimt:jpegli:0.10.2"]
-runtime_only = ["no.beint.glimt:jpeg:0.10.2", "no.beint.glimt:resize:0.10.2"]
+api_deps = [":skald-optimize", "no.beint.glimt:jpegli:0.10.3"]
+runtime_only = ["no.beint.glimt:jpeg:0.10.3", "no.beint.glimt:resize:0.10.3"]
 test_deps = ["pdfbox"]
 test_runtime_only = [
-  "no.beint.glimt:jpegli-macos-arm64:0.10.2",
-  "no.beint.glimt:jpeg-macos-arm64:0.10.2",
-  "no.beint.glimt:resize-macos-arm64:0.10.2",
-  "no.beint.glimt:jpegli-linux-x64-glibc:0.10.2",
-  "no.beint.glimt:jpeg-linux-x64-glibc:0.10.2",
-  "no.beint.glimt:resize-linux-x64-glibc:0.10.2",
+  "no.beint.glimt:jpegli-macos-arm64:0.10.3",
+  "no.beint.glimt:jpeg-macos-arm64:0.10.3",
+  "no.beint.glimt:resize-macos-arm64:0.10.3",
 ]
 
 [publish]

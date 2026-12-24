@@ -23,29 +23,32 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
-        with:
-          distribution: corretto
-          java-version: '27'
       - name: Install Smie
         run: scripts/install-smie.sh
-      - name: Install PDF validator and optional codecs
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes qpdf libjxl-dev libjxl-tools libbrotli-dev brotli
-      - name: Build, test, and pack the release
+      - name: Build, test, and validate on Alpine musl
         env:
-          SKALD_JXL: /usr/lib/x86_64-linux-gnu/libjxl.so
-          SKALD_REQUIRE_JXL_TESTS: "1"
-          SKALD_REQUIRE_BROTLI_TESTS: "1"
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          smie bundle --locked
+          docker run --rm -i \
+            -v "$PWD:/work" \
+            -v "$RUNNER_TEMP/smie:/opt/smie:ro" \
+            -w /work \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e EVENT_NAME \
+            -e SKALD_JXL=/usr/lib/libjxl.so \
+            -e SKALD_REQUIRE_JXL_TESTS=1 \
+            -e SKALD_REQUIRE_BROTLI_TESTS=1 \
+            amazoncorretto:27-alpine-jdk \
+            sh -eu -c 'apk add --no-cache bash curl fontconfig freetype font-dejavu python3 qpdf libjxl-dev libjxl-tools brotli-dev brotli && exec bash -euo pipefail' <<'EOF'
+          trap 'chown -R "$HOST_UID:$HOST_GID" /work/.smie /work/build 2>/dev/null || true' EXIT
+          /opt/smie/smie bundle --locked
           python3 scripts/check-dependencies.py
-      - name: Check PDF syntax
-        run: find build/use-case-pdfs -maxdepth 1 -name '*.pdf' -print0 | xargs -0 -n1 qpdf --check
-      - name: Validate PDF 2.0 object model
-        if: github.event_name == 'pull_request'
-        run: scripts/validate-pdf2.sh build/use-case-pdfs
+          find build/use-case-pdfs -maxdepth 1 -name '*.pdf' -print0 | xargs -0 -n1 qpdf --check
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            scripts/validate-pdf2.sh build/use-case-pdfs
+          fi
+          EOF
       - name: Upload generated PDF corpus
         if: always()
         uses: actions/upload-artifact@v7
