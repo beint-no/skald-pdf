@@ -18,23 +18,31 @@ jobs:
     environment: maven-central
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
         with:
-          distribution: corretto
-          java-version: '27'
+          fetch-depth: 0
       - name: Install Smie
         run: scripts/install-smie.sh
-      - name: Install optional codec test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes qpdf libjxl-dev libjxl-tools libbrotli-dev brotli
-      - name: Build and publish
+      - name: Build and publish on Alpine musl
         env:
-          SKALD_JXL: /usr/lib/x86_64-linux-gnu/libjxl.so
-          SKALD_REQUIRE_JXL_TESTS: "1"
-          SKALD_REQUIRE_BROTLI_TESTS: "1"
           MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           SIGNING_KEY: ${{ secrets.SIGNING_IN_MEMORY_KEY }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_IN_MEMORY_KEY_PASSWORD }}
-        run: smie publish --locked
+        run: |
+          docker run --rm -i \
+            -v "$PWD:/work" \
+            -v "$RUNNER_TEMP/smie:/opt/smie:ro" \
+            -w /work \
+            -e MAVEN_CENTRAL_USERNAME \
+            -e MAVEN_CENTRAL_PASSWORD \
+            -e SIGNING_KEY \
+            -e SIGNING_KEY_PASSWORD \
+            -e SKALD_JXL=/usr/lib/libjxl.so \
+            -e SKALD_REQUIRE_JXL_TESTS=1 \
+            -e SKALD_REQUIRE_BROTLI_TESTS=1 \
+            amazoncorretto:27-alpine-jdk \
+            sh -eu -c 'apk add --no-cache bash curl fontconfig freetype font-dejavu git gnupg qpdf libjxl-dev libjxl-tools brotli-dev brotli && exec bash -euo pipefail' <<'EOF'
+          trap 'rm -rf /work/.smie /work/build' EXIT
+          git config --global --add safe.directory /work
+          /opt/smie/smie publish --locked
+          EOF
