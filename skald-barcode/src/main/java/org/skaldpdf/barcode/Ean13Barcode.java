@@ -134,7 +134,7 @@ public final class Ean13Barcode implements ImageSource {
         positive(height, "height");
         var scaleX = width / intrinsicWidth();
         var scaleY = height / intrinsicHeight();
-        var textHeight = fontSize * scaleY + 2f;
+        var textHeight = (fontSize + 2f) * scaleY;
         var barBottom = y + textHeight;
         var scaledModuleWidth = moduleWidth * scaleX;
         var barsX = x + leftQuietModules * scaledModuleWidth;
@@ -157,30 +157,31 @@ public final class Ean13Barcode implements ImageSource {
             }
         }
         page.append(operators.append("f\nQ\n").toString());
-        drawHumanReadable(page, barsX, y + 1f, scaledModuleWidth, fontSize * scaleY);
+        drawHumanReadable(page, barsX, y + scaleY, scaledModuleWidth, fontSize * scaleY);
     }
 
     private void drawHumanReadable(PdfPage page, float barsX, float baseline, float moduleWidth, float fontSize) {
         var font = SkaldSans.bold();
-        drawCentered(page, font, value.substring(0, 1), barsX - 4.2f * moduleWidth, baseline, fontSize);
+        var operators = new StringBuilder(1024).append("q\n0 0 0 rg\n");
+        appendCentered(operators, page, font, value.substring(0, 1), barsX - 4.2f * moduleWidth, baseline, fontSize);
         for (int index = 0; index < 6; index++) {
             var center = barsX + (3 + index * 7 + 3.5f) * moduleWidth;
-            drawCentered(page, font, value.substring(index + 1, index + 2), center, baseline, fontSize);
+            appendCentered(operators, page, font, value.substring(index + 1, index + 2), center, baseline, fontSize);
         }
         for (int index = 0; index < 6; index++) {
             var center = barsX + (50 + index * 7 + 3.5f) * moduleWidth;
-            drawCentered(page, font, value.substring(index + 7, index + 8), center, baseline, fontSize);
+            appendCentered(operators, page, font, value.substring(index + 7, index + 8), center, baseline, fontSize);
         }
+        page.append(operators.append("Q\n").toString());
     }
 
-    private static void drawCentered(PdfPage page, org.skaldpdf.font.PdfFont font, String text,
-                                     float centerX, float baseline, float fontSize) {
+    private static void appendCentered(StringBuilder operators, PdfPage page, org.skaldpdf.font.PdfFont font,
+                                       String text, float centerX, float baseline, float fontSize) {
         var run = font.glyphRun(text);
         var glyphs = run.glyphs();
         var textWidth = run.advance() * fontSize / 1_000f;
         var fontName = page.registerFont(font, run);
-        var operators = new StringBuilder(96 + glyphs.length * 4)
-            .append("0 0 0 rg\nBT\n/").append(fontName).append(' ');
+        operators.append("BT\n/").append(fontName).append(' ');
         PdfNumbers.append(operators, fontSize);
         operators.append(" Tf\n1 0 0 1 ");
         PdfNumbers.append(operators, centerX - textWidth / 2f);
@@ -190,7 +191,7 @@ public final class Ean13Barcode implements ImageSource {
         for (var glyph : glyphs) {
             PdfNumbers.appendHex4(operators, glyph);
         }
-        page.append(operators.append("> Tj\nET\n").toString());
+        operators.append("> Tj\nET\n");
     }
 
     private static String normalize(String value) {

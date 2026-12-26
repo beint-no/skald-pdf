@@ -119,7 +119,7 @@ public final class Code128Barcode implements ImageSource {
         positive(height, "height");
         var scaleX = width / intrinsicWidth();
         var scaleY = height / intrinsicHeight();
-        var textHeight = fontSize * scaleY + 2f;
+        var textHeight = (fontSize + 2f) * scaleY;
         var barBottom = y + textHeight;
         var scaledModuleWidth = moduleWidth * scaleX;
         var barsX = x + QUIET_MODULES * scaledModuleWidth;
@@ -142,7 +142,7 @@ public final class Code128Barcode implements ImageSource {
             }
         }
         page.append(operators.append("f\nQ\n").toString());
-        drawLabel(page, x, y + 1f, width, fontSize * scaleY);
+        drawLabel(page, x, y + scaleY, width, fontSize * scaleY);
     }
 
     private void drawLabel(PdfPage page, float x, float baseline, float width, float scaledFontSize) {
