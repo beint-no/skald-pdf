@@ -12,6 +12,7 @@ import org.skaldpdf.layout.element.Image;
 import org.skaldpdf.layout.element.ListBlock;
 import org.skaldpdf.layout.element.Paragraph;
 import org.skaldpdf.layout.element.Table;
+import org.skaldpdf.layout.element.Text;
 import org.skaldpdf.layout.properties.TextAlignment;
 import org.skaldpdf.layout.properties.UnitValue;
 import org.junit.jupiter.api.Test;
@@ -114,6 +115,23 @@ class LayoutHonestyTest {
         assertTrue(text.contains("Underlined total"));
         assertTrue(text.contains("Was 1 200.00"));
         PdfTestSupport.assertVisibleInk(PdfTestSupport.renderFirstPage(bytes));
+    }
+
+    @Test
+    void underlinesAndStrikesThroughIndividualTextRuns() throws Exception {
+        var bytes = Pdf.create(document -> document.add(
+            new Paragraph()
+                .add("Plain ")
+                .add(new Text("underlined").underline())
+                .add(" and ")
+                .add(new Text("struck").strikethrough())
+        ));
+        try (var parsed = PdfTestSupport.load(bytes);
+             var contents = parsed.getPage(0).getContents()) {
+            var stream = new String(contents.readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1);
+            assertEquals(2, stream.split(" l S\n", -1).length - 1,
+                "Each decorated Text run should stroke its underline or strikethrough line:\n" + stream);
+        }
     }
 
     @Test

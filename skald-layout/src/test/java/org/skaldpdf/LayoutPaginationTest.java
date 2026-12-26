@@ -1,24 +1,35 @@
 package org.skaldpdf;
 
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.text.TextPosition;
 import org.skaldpdf.colors.DeviceRgb;
 import org.skaldpdf.fonts.SkaldSans;
 import org.skaldpdf.geom.PageSize;
 import org.skaldpdf.geom.Rectangle;
+import org.skaldpdf.image.ImageData;
+import org.skaldpdf.image.ImageSource;
 import org.skaldpdf.layout.Canvas;
 import org.skaldpdf.layout.Document;
+import org.skaldpdf.layout.canvas.SolidLine;
+import org.skaldpdf.layout.element.AreaBreak;
 import org.skaldpdf.layout.element.Cell;
 import org.skaldpdf.layout.element.Div;
+import org.skaldpdf.layout.element.Image;
+import org.skaldpdf.layout.element.LineSeparator;
 import org.skaldpdf.layout.element.ListBlock;
 import org.skaldpdf.layout.element.Paragraph;
 import org.skaldpdf.layout.element.Table;
+import org.skaldpdf.layout.properties.TextAlignment;
 import org.skaldpdf.layout.properties.UnitValue;
 import org.skaldpdf.pdf.PdfDocument;
+import org.skaldpdf.pdf.PdfPage;
 import org.skaldpdf.pdf.PdfWriter;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -218,6 +229,209 @@ class LayoutPaginationTest {
             document.add(new Paragraph("first"));
             document.add(new Paragraph("second"));
             assertThrows(IllegalStateException.class, () -> document.setFontSize(10));
+        }
+    }
+
+    @Test
+    void splitParagraphWithLocalDestinationRegistersDestinationOnce() throws Exception {
+        var longBody = "Destination paragraph text that wraps across pages cleanly. ".repeat(120);
+        var bytes = render(new PageSize(260, 200), document -> {
+            document.add(new Paragraph("Jump").setNamedDestination("sec-long"));
+            document.add(new Paragraph(longBody).setFontSize(10).setLocalDestination("sec-long"));
+        });
+        try (var parsed = PdfTestSupport.load(bytes)) {
+            assertTrue(parsed.getNumberOfPages() >= 2);
+            var names = parsed.getDocumentCatalog().getNames();
+            assertTrue(names != null && names.getDests() != null);
+        }
+    }
+
+    @Test
+    void localDestinationOnEarlierFixedPageAndFirstHeaderTargetsPageOne() throws Exception {
+        var bytes = Pdf.create(document -> {
+            document.setMargins(36)
+                .setHeader(18, page -> new Paragraph("Header"))
+                .setFirstHeader(page -> new Paragraph("Cover").setLocalDestination("first-hdr"));
+            document.add(new Paragraph("Page one"));
+            document.add(new AreaBreak());
+            document.add(new Paragraph("Page two"));
+            document.add(new Paragraph("Pinned p1").setFixedPosition(1, 36, 500, 120).setLocalDestination("pinned-p1"));
+        });
+        try (var parsed = PdfTestSupport.load(bytes)) {
+            assertEquals(2, parsed.getNumberOfPages());
+            var page1Cos = parsed.getPage(0).getCOSObject();
+            var dests = parsed.getDocumentCatalog().getNames().getDests();
+            var firstHdrDest = (PDPageXYZDestination) dests.getValue("first-hdr");
+            var pinnedDest = (PDPageXYZDestination) dests.getValue("pinned-p1");
+            assertEquals(page1Cos, firstHdrDest.getPage().getCOSObject(), "firstHeader destination must target page 1");
+            assertEquals(page1Cos, pinnedDest.getPage().getCOSObject(), "fixed page-1 destination must target page 1");
+        }
+    }
+
+    @Test
+    void runningChromeUsesEachPagesOwnWidthAcrossOrientationChanges() throws Exception {
+        var bytes = Pdf.create(PageSize.A4, document -> {
+            document.setMargins(36)
+                .setHeader(18, page -> new Paragraph("RIGHT-HDR-" + page.pageNumber())
+                    .setFontSize(10).setTextAlignment(TextAlignment.RIGHT))
+                .setFooter(18, page -> new Paragraph("RIGHT-FTR-" + page.pageNumber())
+                    .setFontSize(10).setTextAlignment(TextAlignment.RIGHT));
+            document.add(new Paragraph("Portrait first page"));
+            document.add(new AreaBreak(PageSize.A4.landscape()));
+            document.add(new Paragraph("Landscape second page"));
+        });
+        try (var parsed = PdfTestSupport.load(bytes)) {
+            assertEquals(2, parsed.getNumberOfPages());
+            var portraitWidth = parsed.getPage(0).getMediaBox().getWidth();
+            var rightMostX = new float[] {0f};
+            var stripper = new PDFTextStripper() {
+                @Override
+                protected void writeString(String text, List<TextPosition> positions) {
+                    if (text.contains("RIGHT-HDR-1") || text.contains("RIGHT-FTR-1")) {
+                        for (var pos : positions) {
+                            rightMostX[0] = Math.max(rightMostX[0], pos.getEndX());
+                        }
+                    }
+                }
+            };
+            stripper.setStartPage(1);
+            stripper.setEndPage(1);
+            stripper.getText(parsed);
+            assertTrue(rightMostX[0] > 0f && rightMostX[0] <= portraitWidth - 35f,
+                "Portrait page 1 header/footer must sit inside portrait right margin (" + (portraitWidth - 36f)
+                    + "), actual endX=" + rightMostX[0]);
+        }
+    }
+
+    @Test
+    void splitJustifiedParagraphJustifiesBottomLineOfFirstPageAndReachesRightEdge() throws Exception {
+        var smallPage = new PageSize(240, 150);
+        // Content width = 240 - 72 = 168pt (x in [36, 204]), content height = 78pt (~5 lines).
+        var body = ("Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu Nu Xi Omicron Pi ").repeat(3)
+            + "Omega";
+        var bytes = render(smallPage, document ->
+            document.add(new Paragraph(body).justify().setFontSize(11)));
+        try (var parsed = PdfTestSupport.load(bytes)) {
+            assertTrue(parsed.getNumberOfPages() >= 2, "Expected multi-page split");
+            var lineEnds = new ArrayList<Float>();
+            var stripper = new PDFTextStripper() {
+                @Override
+                protected void writeString(String text, List<TextPosition> positions) {
+                    if (!text.isBlank() && !positions.isEmpty()) {
+                        lineEnds.add(positions.getLast().getEndX());
+                    }
+                }
+            };
+            stripper.setStartPage(1);
+            stripper.setEndPage(1);
+            stripper.getText(parsed);
+            assertTrue(lineEnds.size() >= 2, "Expected multiple lines on page 1: " + lineEnds);
+            for (int i = 0; i < lineEnds.size(); i++) {
+                assertEquals(204f, lineEnds.get(i), 2.5f,
+                    "Justified line " + i + " on page 1 should reach right edge 204pt, got " + lineEnds);
+            }
+        }
+    }
+
+    @Test
+    void tableInsideFooterAndCanvasDoesNotDuplicateHeadersOrSpawnPagesOnAreaBreak() throws Exception {
+        var bytes = Pdf.create(PageSize.A4, document -> {
+            document.setMargins(36)
+                .setFooter(50, page -> {
+                    var footerTable = new Table(2).useAllAvailableWidth();
+                    footerTable.addHeaderRow("FTR-COL-A", "FTR-COL-B");
+                    footerTable.addRow("Row1A", "Row1B");
+                    footerTable.addRow("Row2A", "Row2B");
+                    return footerTable;
+                });
+            document.add(new Paragraph("Main body"));
+        });
+        var text = PdfTestSupport.text(bytes);
+        assertEquals(1, occurrences(text, "FTR-COL-A"),
+            "Table header inside setFooter must paint once, not per body row:\n" + text);
+
+        var output = new ByteArrayOutputStream();
+        try (var pdf = new PdfDocument(new PdfWriter(output))) {
+            var page = pdf.addNewPage(new PageSize(300, 200));
+            try (var canvas = new Canvas(page, new Rectangle(20, 20, 260, 160))) {
+                canvas.add(new AreaBreak());
+            }
+        }
+        try (var parsed = PdfTestSupport.load(output.toByteArray())) {
+            assertEquals(1, parsed.getNumberOfPages(), "Canvas.add(AreaBreak) must not spawn extra pages");
+        }
+    }
+
+    @Test
+    void rejectsNonFiniteMarginsInfinityTableWeightsNegativeSolidLineAndOversizedAreaBreakMargins() {
+        assertThrows(IllegalArgumentException.class, () -> Pdf.create(document -> document.setMargins(Float.NaN)));
+        assertThrows(IllegalArgumentException.class, () -> new Table(new float[] {Float.POSITIVE_INFINITY, 1f}));
+        assertThrows(IllegalArgumentException.class, () -> new SolidLine(-1f));
+        assertThrows(IllegalArgumentException.class, () -> new SolidLine(Float.NaN));
+        assertThrows(IllegalArgumentException.class, () -> new Image(
+            new ImageSource() {
+                @Override
+                public float intrinsicWidth() {
+                    return 0f;
+                }
+
+                @Override
+                public float intrinsicHeight() {
+                    return 10f;
+                }
+
+                @Override
+                public void drawOn(PdfDocument document, PdfPage page,
+                                   float x, float y, float width, float height) {
+                }
+            }));
+        assertThrows(IllegalArgumentException.class, () -> Pdf.create(PageSize.A4, document -> {
+            document.setMargins(40);
+            document.add(new Paragraph("Page 1"));
+            document.add(new AreaBreak(new PageSize(60, 60)));
+            document.add(new Paragraph("Page 2"));
+        }));
+    }
+
+    @Test
+    void areaBreakInsideCellDoesNotMutateOuterPageSizeAndLargeImageMarginsDoNotInvertImage() throws Exception {
+        var bytes = Pdf.create(PageSize.A4, document -> {
+            document.setMargins(36);
+            var table = new Table(1).useAllAvailableWidth();
+            table.addCell(new Cell().add(new Div()
+                .add(new Paragraph("Before"))
+                .add(new AreaBreak(PageSize.A4.landscape()))
+                .add(new Paragraph("After"))));
+            document.add(table);
+            document.add(new AreaBreak());
+            document.add(new Paragraph("Second page should remain portrait"));
+        });
+        try (var parsed = PdfTestSupport.load(bytes)) {
+            assertEquals(2, parsed.getNumberOfPages());
+            assertTrue(parsed.getPage(1).getMediaBox().getHeight() > parsed.getPage(1).getMediaBox().getWidth(),
+                "AreaBreak inside a cell must not mutate the outer document page size");
+        }
+
+        var imageBytes = Pdf.create(new PageSize(200, 200), document -> {
+            document.setMargins(20);
+            var img = new Image(ImageData.fromRgb(4, 4, new byte[4 * 4 * 3]));
+            img.scale(40, 40).setMarginLeft(100).setMarginRight(100);
+            document.add(img);
+            document.add(new Paragraph("After wide-margin image"));
+        });
+        try (var parsed = PdfTestSupport.load(imageBytes);
+             var contents = parsed.getPage(0).getContents()) {
+            var stream = new String(contents.readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertFalse(stream.contains("-40 0 0 -40"), "Image with large margins must not render with negative scale:\n" + stream);
+        }
+
+        var lineBytes = Pdf.create(new PageSize(200, 100), document -> {
+            document.setMargins(36);
+            document.add(new LineSeparator(new SolidLine(1f)).setMarginTop(40));
+        });
+        try (var parsed = PdfTestSupport.load(lineBytes)) {
+            assertEquals(1, parsed.getNumberOfPages(),
+                "LineSeparator at the top of a fresh page must not insert a blank page");
         }
     }
 

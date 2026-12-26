@@ -59,7 +59,9 @@ public final class Document implements AutoCloseable {
 
     public Document setMargins(float topMargin, float rightMargin, float bottomMargin, float leftMargin) {
         requireLayoutNotStarted();
-        if (topMargin < 0 || rightMargin < 0 || bottomMargin < 0 || leftMargin < 0
+        if (!Float.isFinite(topMargin) || !Float.isFinite(rightMargin)
+            || !Float.isFinite(bottomMargin) || !Float.isFinite(leftMargin)
+            || topMargin < 0 || rightMargin < 0 || bottomMargin < 0 || leftMargin < 0
             || topMargin + bottomMargin >= pageSize.getHeight()
             || leftMargin + rightMargin >= pageSize.getWidth()) {
             throw new IllegalArgumentException("Margins must leave a positive page content area");
