@@ -11,8 +11,13 @@ public final class Image extends AbstractElement<Image> {
 
     public Image(ImageSource source) {
         this.source = Objects.requireNonNull(source, "source");
-        imageScaledWidth = source.intrinsicWidth();
-        imageScaledHeight = source.intrinsicHeight();
+        var width = source.intrinsicWidth();
+        var height = source.intrinsicHeight();
+        if (!(width > 0) || !(height > 0) || !Float.isFinite(width) || !Float.isFinite(height)) {
+            throw new IllegalArgumentException("Image source dimensions must be positive and finite");
+        }
+        imageScaledWidth = width;
+        imageScaledHeight = height;
     }
 
     public Image scale(float width, float height) {

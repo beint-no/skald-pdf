@@ -1,14 +1,22 @@
 package org.skaldpdf;
 
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.skaldpdf.colors.ColorConstants;
 import org.skaldpdf.geom.PageSize;
 import org.skaldpdf.layout.element.Cell;
+import org.skaldpdf.layout.element.Div;
 import org.skaldpdf.layout.element.Paragraph;
 import org.skaldpdf.layout.element.Table;
 import org.skaldpdf.layout.properties.UnitValue;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.util.stream.IntStream;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TableFeaturesTest {
@@ -101,5 +109,80 @@ class TableFeaturesTest {
         var text = PdfTestSupport.text(bytes);
         assertTrue(text.contains("A-01"));
         assertTrue(text.contains("leftover width"));
+    }
+
+    @Test
+    void doesNotOrphanHeaderAndFooterWithZeroBodyRowsAtPageBottom() throws Exception {
+        var smallPage = new PageSize(300, 180);
+        // Content height = 180 - 72 = 108pt. Filler takes 75pt -> 33pt remaining.
+        // Header ~18pt fits in 33pt, but header + row0 + footer (~54pt) does not (fits on page 2).
+        var table = new Table(2).useAllAvailableWidth();
+        table.addHeaderRow("ORPHAN-HDR", "Val");
+        table.addRow("ROW-1", "10");
+        table.addRow("ROW-2", "20");
+        table.addFooterRow("ORPHAN-FTR", "30");
+        var bytes = Pdf.create(smallPage, document -> {
+            document.setMargins(36);
+            document.add(new Paragraph("Filler").setHeight(75));
+            document.add(table);
+        });
+        try (var parsed = PdfTestSupport.load(bytes)) {
+            assertEquals(2, parsed.getNumberOfPages());
+            var stripper = new PDFTextStripper();
+            stripper.setStartPage(1);
+            stripper.setEndPage(1);
+            var page1 = stripper.getText(parsed);
+            assertFalse(page1.contains("ORPHAN-HDR"), "Page 1 must not print an orphaned table header:\n" + page1);
+            assertFalse(page1.contains("ORPHAN-FTR"), "Page 1 must not print an orphaned table footer:\n" + page1);
+        }
+    }
+
+    @Test
+    void repeatsFooterOnSplitTableRowPages() throws Exception {
+        var table = new Table(1).useAllAvailableWidth();
+        table.addHeaderRow("SPLIT-HDR");
+        table.addFooterRow("SPLIT-FTR");
+        var lines = IntStream.range(1, 50).mapToObj(i -> "split-line-" + i).toList();
+        table.addCell(new Cell().add(new Paragraph(String.join("\n", lines)).setFontSize(10)));
+        var bytes = Pdf.create(new PageSize(300, 260), document -> {
+            document.setMargins(36);
+            document.add(table);
+        });
+        var text = PdfTestSupport.text(bytes);
+        try (var parsed = PdfTestSupport.load(bytes)) {
+            assertTrue(parsed.getNumberOfPages() >= 2);
+            assertEquals(parsed.getNumberOfPages(), text.split("SPLIT-FTR", -1).length - 1,
+                "Table footer must repeat on every page of a split row");
+        }
+    }
+
+    @Test
+    void oversizedLineWithTableHeaderTerminatesInsteadOfLoopingInfinitely() throws Exception {
+        var bytes = assertTimeout(Duration.ofSeconds(5), () -> {
+            var table = new Table(1).useAllAvailableWidth();
+            table.addHeaderCell("Header");
+            table.addCell(new Cell().add(new Paragraph("Big").setFontSize(32)));
+            return Pdf.create(new PageSize(200, 120), document -> {
+                document.setMargins(36);
+                document.add(table);
+            });
+        });
+        var text = PdfTestSupport.text(bytes);
+        assertTrue(text.contains("Header"));
+        assertTrue(text.contains("Big"));
+    }
+
+    @Test
+    void rejectsTableHeaderFillingEntireContentAreaWhenBodyRowsExist() {
+        assertTimeout(Duration.ofSeconds(5), () -> {
+            var table = new Table(1).useAllAvailableWidth();
+            table.addHeaderCell(new Cell().setHeight(48).add(new Paragraph("Full")));
+            table.addCell(new Cell().add(new Div().add(new Paragraph("Body"))));
+            assertThrows(IllegalArgumentException.class, () ->
+                Pdf.create(new PageSize(200, 120), document -> {
+                    document.setMargins(36);
+                    document.add(table);
+                }));
+        });
     }
 }

@@ -67,8 +67,8 @@ public final class Table extends AbstractElement<Table> {
         }
         var result = values.clone();
         for (float value : result) {
-            if (!(value > 0)) {
-                throw new IllegalArgumentException("Column widths must be positive");
+            if (!(value > 0) || !Float.isFinite(value)) {
+                throw new IllegalArgumentException("Column widths must be positive and finite");
             }
         }
         return result;

@@ -110,21 +110,22 @@ public final class LayoutEngine {
                 if (watermark != null) {
                     paintWatermark(target, watermark);
                 }
+                var pageContentWidth = Math.max(1f, target.getPageSize().getWidth() - leftMargin - rightMargin);
                 var chrome = pageNumber == 1 && firstHeader != null ? firstHeader : header;
                 var band = pageNumber == 1 && firstHeaderHeight > 0 ? firstHeaderHeight : headerHeight;
                 if (chrome != null && band > 0) {
                     var element = chrome.apply(numbering);
                     if (element != null) {
                         var estimated = Math.min(band,
-                            Math.max(8f, estimate(element, contentWidth(), defaultText)));
+                            Math.max(8f, estimate(element, pageContentWidth, defaultText)));
                         renderFixedOnPage(element, target, leftMargin,
-                            target.getPageSize().getHeight() - topMargin - estimated, contentWidth(), 1f);
+                            target.getPageSize().getHeight() - topMargin - estimated, pageContentWidth, 1f);
                     }
                 }
                 if (footer != null && footerHeight > 0) {
                     var element = footer.apply(numbering);
                     if (element != null) {
-                        renderFixedOnPage(element, target, leftMargin, bottomMargin, contentWidth(), 1f);
+                        renderFixedOnPage(element, target, leftMargin, bottomMargin, pageContentWidth, 1f);
                     }
                 }
             }
@@ -152,6 +153,7 @@ public final class LayoutEngine {
             defaultFont, defaultFontSize, defaultColor, 0, 0, 0, List.of());
         engine.page = page;
         engine.cursorTop = bounds.getTop();
+        engine.allowPageBreaks = false;
         var fixed = element.style().fixedPosition();
         if (fixed == null) {
             fixed = new Style.FixedPosition(0, bounds.getLeft(), bounds.getBottom(), bounds.getWidth());
@@ -162,8 +164,17 @@ public final class LayoutEngine {
     private void renderFlow(LayoutElement element, TextContext inherited, float x, float availableWidth) {
         switch (element) {
             case AreaBreak areaBreak -> {
+                if (!allowPageBreaks) {
+                    break;
+                }
                 if (areaBreak.nextPageSize() != null) {
-                    pageSize = areaBreak.nextPageSize();
+                    var next = areaBreak.nextPageSize();
+                    if (topMargin + headerHeight + bottomMargin + footerHeight >= next.getHeight()
+                        || leftMargin + rightMargin >= next.getWidth()) {
+                        throw new IllegalArgumentException(
+                            "Margins, header, and footer must leave a positive page content area");
+                    }
+                    pageSize = next;
                 }
                 newPage();
             }
@@ -201,7 +212,8 @@ public final class LayoutEngine {
         }
         var top = cursorTop - style.marginTop();
         drawBlockDecoration(style, blockX, top - blockHeight, blockWidth, blockHeight, 1f);
-        renderLines(layout, blockX + style.paddingLeft(), top - style.paddingTop(), contentWidth, context.textAlignment(), 1f, context.underline(), context.strikethrough());
+        renderLines(layout, blockX + style.paddingLeft(), top - style.paddingTop(), contentWidth,
+            context.textAlignment(), 1f);
         annotate(style, blockX, top - blockHeight, blockWidth, blockHeight);
         cursorTop = top - blockHeight - style.marginBottom();
     }
@@ -253,9 +265,9 @@ public final class LayoutEngine {
                 contentWidth + style.paddingLeft() + style.paddingRight(), fragmentHeight, 1f);
             var fragment = new ParagraphLayout(List.copyOf(layout.lines().subList(lineIndex, end)), lineHeight);
             renderLines(fragment, blockX + style.paddingLeft(), top - style.paddingTop(),
-                contentWidth, context.textAlignment(), 1f, context.underline(), context.strikethrough());
+                contentWidth, context.textAlignment(), 1f, lastFragment);
             annotate(style, blockX, top - fragmentHeight,
-                contentWidth + style.paddingLeft() + style.paddingRight(), fragmentHeight);
+                contentWidth + style.paddingLeft() + style.paddingRight(), fragmentHeight, firstFragment);
             cursorTop = top - fragmentHeight - bottomMarginForFragment;
             lineIndex = end;
             firstFragment = false;
@@ -267,14 +279,14 @@ public final class LayoutEngine {
 
     private void renderFlowImage(Image image, float x, float availableWidth) {
         var style = image.style();
-        var width = Math.min(image.getImageScaledWidth(), availableWidth - style.marginLeft() - style.marginRight());
-        var scale = width / image.getImageScaledWidth();
-        var height = image.getImageScaledHeight() * scale;
+        var contentArea = Math.max(1f, availableWidth - style.marginLeft() - style.marginRight());
+        var fitted = fittedImageSize(image, contentArea);
+        var width = fitted[0];
+        var height = fitted[1];
         var required = style.marginTop() + height + style.marginBottom();
         if (required > remainingHeight() && cursorTop < pageSize.getHeight() - topInset()) {
             newPage();
         }
-        var contentArea = availableWidth - style.marginLeft() - style.marginRight();
         var imageX = alignedX(x + style.marginLeft(), contentArea, width,
             style.horizontalAlignment(HorizontalAlignment.LEFT));
         var top = cursorTop - style.marginTop();
@@ -286,7 +298,8 @@ public final class LayoutEngine {
         var style = separator.style();
         var width = resolveWidth(style.width(), availableWidth, availableWidth);
         var top = cursorTop - style.marginTop();
-        if (style.marginTop() + separator.line().lineWidth() + style.marginBottom() > remainingHeight()) {
+        if (style.marginTop() + separator.line().lineWidth() + style.marginBottom() > remainingHeight()
+            && cursorTop < pageSize.getHeight() - topInset()) {
             newPage();
             top = cursorTop - style.marginTop();
         }
@@ -342,8 +355,8 @@ public final class LayoutEngine {
         var decorationHeight = 0f;
         // Only these two need the height up front; estimating plain nested containers repeats their whole layout.
         if (style.keepTogether() || decorated) {
-            var estimated = estimate(div, width, inherited);
-            decorationHeight = estimated - style.marginTop() - style.marginBottom();
+            decorationHeight = estimateDivBox(div, width, inherited);
+            var estimated = style.marginTop() + decorationHeight + style.marginBottom();
             if (estimated > remainingHeight() && estimated <= contentHeight()) {
                 newPage();
             }
@@ -419,33 +432,55 @@ public final class LayoutEngine {
         cursorTop -= style.marginTop();
         var headerHeight = sum(headerHeights, 0, headerHeights.length);
         var footerHeight = sum(footerHeights, 0, footerHeights.length);
-        if (headerHeight + footerHeight > contentHeight()) {
+        if (allowPageBreaks
+            && (bodyRows.isEmpty()
+                ? headerHeight + footerHeight > contentHeight()
+                : headerHeight + footerHeight >= contentHeight())) {
             throw new IllegalArgumentException("Table headers and footers are taller than the page content area");
         }
         if (!headerRows.isEmpty()) {
-            if (headerHeight > remainingHeight() && cursorTop < pageSize.getHeight() - topInset()) {
+            var firstRowNeeded = bodyRows.isEmpty()
+                ? footerHeight
+                : rowSpanBlockHeight(bodyRows.getFirst(), 0, bodyHeights) + footerHeight;
+            var initialRequired = headerHeight + firstRowNeeded;
+            var noRoomForBody = bodyRows.isEmpty()
+                ? headerHeight > remainingHeight()
+                : headerHeight + footerHeight >= remainingHeight();
+            if (allowPageBreaks
+                && (noRoomForBody
+                    || (initialRequired > remainingHeight() && initialRequired <= contentHeight()))
+                && cursorTop < pageSize.getHeight() - topInset()) {
                 newPage();
             }
             renderRows(headerRows, headerHeights, columnWidths, tableX, context);
         }
+        var hasRowsOnPage = false;
         for (int index = 0; index < bodyRows.size(); index++) {
             var row = bodyRows.get(index);
             var rowHeight = bodyHeights[index];
             var spanHeight = rowSpanBlockHeight(row, index, bodyHeights);
             var needed = spanHeight + footerHeight;
-            if (needed > remainingHeight()
+            if (allowPageBreaks
+                && needed > remainingHeight()
                 && needed <= contentHeight() - headerHeight
                 && cursorTop < pageSize.getHeight() - topInset()) {
-                renderRows(footerRows, footerHeights, columnWidths, tableX, context);
+                if (hasRowsOnPage) {
+                    renderRows(footerRows, footerHeights, columnWidths, tableX, context);
+                }
                 newPage();
+                hasRowsOnPage = false;
                 if (!headerRows.isEmpty()) {
                     renderRows(headerRows, headerHeights, columnWidths, tableX, context);
                 }
             }
-            if (rowHeight <= remainingHeight()) {
+            if (!allowPageBreaks || rowHeight + footerHeight <= remainingHeight()) {
                 renderRow(row, columnWidths, tableX, context, rowHeight, index, bodyHeights);
+                hasRowsOnPage = true;
             } else {
-                renderSplitRow(row, columnWidths, tableX, context, rowHeight, headerRows, headerHeights);
+                renderSplitRow(row, columnWidths, tableX, context, rowHeight,
+                    headerRows, headerHeights, headerHeight, footerRows, footerHeights, footerHeight,
+                    hasRowsOnPage);
+                hasRowsOnPage = true;
             }
         }
         renderRows(footerRows, footerHeights, columnWidths, tableX, context);
@@ -473,21 +508,33 @@ public final class LayoutEngine {
     }
 
     private void renderSplitRow(Row row, float[] columnWidths, float tableX, TextContext inherited,
-                                float totalHeight, List<Row> headerRows, float[] headerHeights) {
+                                float totalHeight, List<Row> headerRows, float[] headerHeights, float headerHeight,
+                                List<Row> footerRows, float[] footerHeights, float footerHeight,
+                                boolean hasRowsOnPage) {
         if (row.cells().stream().allMatch(placed -> paragraphOnly(placed.cell()))) {
-            renderParagraphSplitRow(row, columnWidths, tableX, inherited, headerRows, headerHeights);
+            renderParagraphSplitRow(row, columnWidths, tableX, inherited,
+                headerRows, headerHeights, headerHeight, footerRows, footerHeights, footerHeight, hasRowsOnPage);
             return;
         }
         var consumed = 0f;
-        while (consumed < totalHeight) {
-            if (allowPageBreaks && remainingHeight() <= 0) {
+        while (consumed < totalHeight - 0.01f) {
+            if (allowPageBreaks && remainingHeight() - footerHeight <= 0.01f) {
+                if (hasRowsOnPage && !footerRows.isEmpty()) {
+                    renderRows(footerRows, footerHeights, columnWidths, tableX, inherited);
+                }
                 newPage();
+                hasRowsOnPage = false;
                 if (!headerRows.isEmpty()) {
                     renderRows(headerRows, headerHeights, columnWidths, tableX, inherited);
                 }
+                if (remainingHeight() - footerHeight <= 0.01f) {
+                    throw new IllegalArgumentException(
+                        "Table headers and footers are taller than the page content area");
+                }
             }
             var remainingRowHeight = totalHeight - consumed;
-            var chunkHeight = allowPageBreaks ? Math.min(remainingRowHeight, remainingHeight()) : remainingRowHeight;
+            var available = allowPageBreaks ? remainingHeight() - footerHeight : remainingRowHeight;
+            var chunkHeight = Math.min(remainingRowHeight, available);
             var bottom = cursorTop - chunkHeight;
             for (var placed : row.cells()) {
                 var cell = placed.cell();
@@ -500,21 +547,32 @@ public final class LayoutEngine {
                 PdfDrawing.endGraphicsState(document, page);
             }
             cursorTop = bottom;
-            consumed += chunkHeight;
-            if (consumed < totalHeight) {
+            consumed = chunkHeight >= remainingRowHeight ? totalHeight : consumed + chunkHeight;
+            hasRowsOnPage = true;
+            if (consumed < totalHeight - 0.01f) {
                 if (!allowPageBreaks) {
                     break;
                 }
+                if (!footerRows.isEmpty()) {
+                    renderRows(footerRows, footerHeights, columnWidths, tableX, inherited);
+                }
                 newPage();
+                hasRowsOnPage = false;
                 if (!headerRows.isEmpty()) {
                     renderRows(headerRows, headerHeights, columnWidths, tableX, inherited);
+                }
+                if (remainingHeight() - footerHeight <= 0.01f) {
+                    throw new IllegalArgumentException(
+                        "Table headers and footers are taller than the page content area");
                 }
             }
         }
     }
 
     private void renderParagraphSplitRow(Row row, float[] columnWidths, float tableX, TextContext inherited,
-                                         List<Row> headerRows, float[] headerHeights) {
+                                         List<Row> headerRows, float[] headerHeights, float headerHeight,
+                                         List<Row> footerRows, float[] footerHeights, float footerHeight,
+                                         boolean hasRowsOnPage) {
         var cells = new ArrayList<SplitCell>(row.cells().size());
         for (var placed : row.cells()) {
             var cell = placed.cell();
@@ -523,14 +581,24 @@ public final class LayoutEngine {
             cells.add(prepareSplitCell(cell, cellX, cellWidth, inherited));
         }
         var firstFragment = true;
+        var freshPage = false;
         while (firstFragment || hasRemainingLines(cells)) {
-            if (allowPageBreaks && remainingHeight() <= 0) {
+            if (allowPageBreaks && remainingHeight() - footerHeight <= 0) {
+                if (hasRowsOnPage && !footerRows.isEmpty()) {
+                    renderRows(footerRows, footerHeights, columnWidths, tableX, inherited);
+                }
                 newPage();
+                hasRowsOnPage = false;
                 if (!headerRows.isEmpty()) {
                     renderRows(headerRows, headerHeights, columnWidths, tableX, inherited);
                 }
+                if (remainingHeight() - footerHeight <= 0) {
+                    throw new IllegalArgumentException(
+                        "Table headers and footers are taller than the page content area");
+                }
+                freshPage = true;
             }
-            var available = allowPageBreaks ? remainingHeight() : Float.POSITIVE_INFINITY;
+            var available = allowPageBreaks ? remainingHeight() - footerHeight : Float.POSITIVE_INFINITY;
             var endIndices = new int[cells.size()];
             var usedHeights = new float[cells.size()];
             var anyRemaining = false;
@@ -565,11 +633,22 @@ public final class LayoutEngine {
                 usedHeights[index] = used;
             }
             if (anyRemaining && !anyLineFits) {
-                if (allowPageBreaks && cursorTop < pageSize.getHeight() - topInset()) {
+                var pageCanGainRoom = cursorTop < pageSize.getHeight() - topInset() - headerHeight - 0.01f
+                    || (document.getNumberOfPages() == 1 && firstHeaderHeight > this.headerHeight);
+                if (allowPageBreaks && !freshPage && pageCanGainRoom) {
+                    if (hasRowsOnPage && !footerRows.isEmpty()) {
+                        renderRows(footerRows, footerHeights, columnWidths, tableX, inherited);
+                    }
                     newPage();
+                    hasRowsOnPage = false;
                     if (!headerRows.isEmpty()) {
                         renderRows(headerRows, headerHeights, columnWidths, tableX, inherited);
                     }
+                    if (remainingHeight() - footerHeight <= 0) {
+                        throw new IllegalArgumentException(
+                            "Table headers and footers are taller than the page content area");
+                    }
+                    freshPage = true;
                     continue;
                 }
                 for (int index = 0; index < cells.size(); index++) {
@@ -610,21 +689,32 @@ public final class LayoutEngine {
                     y -= gap;
                     renderLine(splitLine.line(), splitLine.lastLineOfParagraph(),
                         cell.x + splitLine.leftInset(), y, splitLine.paragraphWidth(),
-                        splitLine.alignment(), 1f, splitLine.underline(), splitLine.strikethrough());
+                        splitLine.alignment(), 1f);
                     y -= splitLine.line().height();
                 }
                 cell.nextLine = endIndices[index];
             }
             cursorTop = bottom;
             firstFragment = false;
+            hasRowsOnPage = true;
+            freshPage = false;
             if (hasRemainingLines(cells)) {
                 if (!allowPageBreaks) {
                     break;
                 }
+                if (!footerRows.isEmpty()) {
+                    renderRows(footerRows, footerHeights, columnWidths, tableX, inherited);
+                }
                 newPage();
+                hasRowsOnPage = false;
                 if (!headerRows.isEmpty()) {
                     renderRows(headerRows, headerHeights, columnWidths, tableX, inherited);
                 }
+                if (remainingHeight() - footerHeight <= 0) {
+                    throw new IllegalArgumentException(
+                        "Table headers and footers are taller than the page content area");
+                }
+                freshPage = true;
             }
         }
     }
@@ -648,8 +738,7 @@ public final class LayoutEngine {
             var paragraphLines = layout.lines();
             for (int lineIndex = 0; lineIndex < paragraphLines.size(); lineIndex++) {
                 lines.add(new SplitCellLine(paragraphLines.get(lineIndex), lineIndex == paragraphLines.size() - 1,
-                    leftInset, paragraphWidth, paragraphContext.textAlignment(),
-                    paragraphContext.underline(), paragraphContext.strikethrough(), pendingGap));
+                    leftInset, paragraphWidth, paragraphContext.textAlignment(), pendingGap));
                 pendingGap = 0f;
             }
             pendingGap += childStyle.marginBottom();
@@ -698,8 +787,7 @@ public final class LayoutEngine {
                     var paragraphWidth = Math.max(1f, innerWidth - childStyle.marginLeft() - childStyle.marginRight());
                     var layout = layoutParagraph(paragraph, paragraphWidth, paragraphContext);
                     renderLines(layout, x + style.paddingLeft() + childStyle.marginLeft(), top,
-                        paragraphWidth, paragraphContext.textAlignment(), 1f,
-                        paragraphContext.underline(), paragraphContext.strikethrough());
+                        paragraphWidth, paragraphContext.textAlignment(), 1f);
                     top -= layout.height() + childStyle.marginBottom();
                 }
                 case Image image -> {
@@ -763,13 +851,9 @@ public final class LayoutEngine {
                 yield height;
             }
             case Div div -> {
-                var childWidth = Math.max(1f, width - style.paddingLeft() - style.paddingRight());
-                var context = resolveTextContext(style, inherited);
-                var height = style.marginTop() + style.paddingTop() + style.paddingBottom() + style.marginBottom();
-                for (var child : div.children()) {
-                    height += estimate(child, childWidth, context);
-                }
-                yield Float.isNaN(style.height()) ? height : Math.max(height, style.height());
+                var boxWidth = Math.max(1f, resolveWidth(style.width(), width,
+                    width - style.marginLeft() - style.marginRight()));
+                yield style.marginTop() + estimateDivBox(div, boxWidth, inherited) + style.marginBottom();
             }
             case Table table -> {
                 var tableWidth = resolveWidth(style.width(), width, width);
@@ -787,6 +871,17 @@ public final class LayoutEngine {
             case AreaBreak ignored -> 0f;
             default -> 0f;
         };
+    }
+
+    private float estimateDivBox(Div div, float boxWidth, TextContext inherited) {
+        var style = div.style();
+        var childWidth = Math.max(1f, boxWidth - style.paddingLeft() - style.paddingRight());
+        var context = resolveTextContext(style, inherited);
+        var height = style.paddingTop() + style.paddingBottom();
+        for (var child : div.children()) {
+            height += estimate(child, childWidth, context);
+        }
+        return Float.isNaN(style.height()) ? height : Math.max(height, style.height());
     }
 
     private float[] rowHeights(List<Row> rows, float[] columnWidths, TextContext inherited) {
@@ -882,6 +977,7 @@ public final class LayoutEngine {
             }
             var tokenWidth = token.width();
             if (!builder.empty() && builder.width() + tokenWidth > width && !token.value().isBlank()) {
+                builder.trimTrailingWhitespace();
                 lines.add(builder.finish(paragraphContext, false));
                 builder = new LineBuilder();
             }
@@ -921,7 +1017,10 @@ public final class LayoutEngine {
             if ((!builder.empty() || offset > sliceStart) && builder.width() + sliceWidth + characterWidth > width) {
                 if (offset > sliceStart) {
                     var slice = value.substring(sliceStart, offset);
-                    builder.add(new ResolvedText(slice, token.font(), token.fontSize(), token.color(), sliceWidth), sliceWidth);
+                    builder.add(new ResolvedText(slice, token.font(), token.fontSize(), token.color(),
+                        sliceWidth, token.underline(), token.strikethrough()), sliceWidth);
+                } else {
+                    builder.trimTrailingWhitespace();
                 }
                 lines.add(builder.finish(inherited, false));
                 builder = new LineBuilder();
@@ -933,7 +1032,8 @@ public final class LayoutEngine {
         }
         if (sliceStart < value.length()) {
             var slice = value.substring(sliceStart);
-            builder.add(new ResolvedText(slice, token.font(), token.fontSize(), token.color(), sliceWidth), sliceWidth);
+            builder.add(new ResolvedText(slice, token.font(), token.fontSize(), token.color(),
+                sliceWidth, token.underline(), token.strikethrough()), sliceWidth);
         }
         return builder;
     }
@@ -961,14 +1061,14 @@ public final class LayoutEngine {
                         offset++;
                     }
                     flushToken(result, current, tokenFont, context);
-                    result.add(new ResolvedText("\n", context.font(), context.fontSize(), context.color(), 0f));
+                    result.add(new ResolvedText("\n", context.font(), context.fontSize(), context.color(), 0f, false, false));
                     whitespace = false;
                     tokenFont = context.font();
                     continue;
                 }
                 if (codePoint == '\n') {
                     flushToken(result, current, tokenFont, context);
-                    result.add(new ResolvedText("\n", context.font(), context.fontSize(), context.color(), 0f));
+                    result.add(new ResolvedText("\n", context.font(), context.fontSize(), context.color(), 0f, false, false));
                     whitespace = false;
                     tokenFont = context.font();
                     continue;
@@ -1001,24 +1101,29 @@ public final class LayoutEngine {
         if (value.length() > 0) {
             var text = value.toString();
             target.add(new ResolvedText(text, font, context.fontSize(), context.color(),
-                font.getWidth(text, context.fontSize())));
+                font.getWidth(text, context.fontSize()), context.underline(), context.strikethrough()));
             value.setLength(0);
         }
     }
 
     private void renderLines(ParagraphLayout layout, float x, float top, float width, TextAlignment alignment,
-                             float opacity, boolean underline, boolean strikethrough) {
+                             float opacity) {
+        renderLines(layout, x, top, width, alignment, opacity, true);
+    }
+
+    private void renderLines(ParagraphLayout layout, float x, float top, float width, TextAlignment alignment,
+                             float opacity, boolean endsParagraph) {
         var lineTop = top;
         for (int lineIndex = 0; lineIndex < layout.lines().size(); lineIndex++) {
             var line = layout.lines().get(lineIndex);
-            renderLine(line, lineIndex == layout.lines().size() - 1, x, lineTop, width,
-                alignment, opacity, underline, strikethrough);
+            var lastLine = endsParagraph && lineIndex == layout.lines().size() - 1;
+            renderLine(line, lastLine, x, lineTop, width, alignment, opacity);
             lineTop -= line.height();
         }
     }
 
     private void renderLine(TextLine line, boolean lastLineOfParagraph, float x, float lineTop, float width,
-                            TextAlignment alignment, float opacity, boolean underline, boolean strikethrough) {
+                            TextAlignment alignment, float opacity) {
         var lastLine = lastLineOfParagraph || line.hardBreak();
         var justify = alignment == TextAlignment.JUSTIFY && !lastLine;
         var leftover = justify ? Math.max(0f, width - line.width()) : 0f;
@@ -1034,11 +1139,11 @@ public final class LayoutEngine {
             var baseline = lineTop - fragment.font().ascent(fragment.fontSize());
             PdfDrawing.text(document, page, fragment.value(), fragment.font(), fragment.fontSize(), fragment.color(),
                 fragmentX, baseline, fragment.width(), TextAlignment.LEFT, 0, opacity);
-            if (underline && !fragment.value().isBlank()) {
+            if (fragment.underline() && !fragment.value().isBlank()) {
                 PdfDrawing.line(document, page, fragment.color(), Math.max(0.6f, fragment.fontSize() / 14f),
                     fragmentX, baseline - 1.2f, fragmentX + fragment.width(), baseline - 1.2f);
             }
-            if (strikethrough && !fragment.value().isBlank()) {
+            if (fragment.strikethrough() && !fragment.value().isBlank()) {
                 var mid = baseline + fragment.fontSize() * 0.28f;
                 PdfDrawing.line(document, page, fragment.color(), Math.max(0.6f, fragment.fontSize() / 16f),
                     fragmentX, mid, fragmentX + fragment.width(), mid);
@@ -1073,12 +1178,12 @@ public final class LayoutEngine {
                     var height = Math.max(floatOr(style.height(), 0), layout.height() + style.paddingTop() + style.paddingBottom());
                     drawBlockDecoration(style, x, y, width, height, opacity);
                     renderLines(layout, x + style.paddingLeft(), y + height - style.paddingTop(), contentWidth,
-                        context.textAlignment(), opacity, context.underline(), context.strikethrough());
+                        context.textAlignment(), opacity);
                     annotate(style, x, y, width, height);
                 }
                 case Div div -> {
                     var style = div.style();
-                    var height = Math.max(floatOr(style.height(), 0), estimate(div, width, defaultText));
+                    var height = estimateDivBox(div, width, defaultText);
                     drawBlockDecoration(style, x, y, width, height, opacity);
                     var previousBreaks = allowPageBreaks;
                     var savedTop = cursorTop;
@@ -1178,12 +1283,31 @@ public final class LayoutEngine {
     }
 
     private void annotate(Style style, float x, float y, float width, float height) {
+        annotate(style, x, y, width, height, true);
+    }
+
+    private void annotate(Style style, float x, float y, float width, float height, boolean registerLocalDestination) {
         PdfDrawing.link(page, x, y, width, height, style.destinationUri(), style.destinationPage(),
             style.namedDestination());
-        if (style.localDestination() != null) {
-            document.addNamedDestination(style.localDestination(), Math.max(1, document.getNumberOfPages()),
-                y + height);
+        if (registerLocalDestination && style.localDestination() != null) {
+            document.addNamedDestination(style.localDestination(), currentPageNumber(), y + height);
         }
+    }
+
+    private int currentPageNumber() {
+        var count = document.getNumberOfPages();
+        if (count == 0) {
+            return 1;
+        }
+        if (document.getPage(count) == page) {
+            return count;
+        }
+        for (int pageNumber = 1; pageNumber < count; pageNumber++) {
+            if (document.getPage(pageNumber) == page) {
+                return pageNumber;
+            }
+        }
+        return count;
     }
 
     private static List<Row> rows(List<Cell> cells, int numberOfColumns) {
@@ -1469,7 +1593,7 @@ public final class LayoutEngine {
     }
 
     private record SplitCellLine(TextLine line, boolean lastLineOfParagraph, float leftInset, float paragraphWidth,
-                                 TextAlignment alignment, boolean underline, boolean strikethrough, float gapBefore) {
+                                 TextAlignment alignment, float gapBefore) {
     }
 
     private static final class SplitCell {
@@ -1492,7 +1616,8 @@ public final class LayoutEngine {
         }
     }
 
-    private record ResolvedText(String value, PdfFont font, float fontSize, Color color, float width) {
+    private record ResolvedText(String value, PdfFont font, float fontSize, Color color, float width,
+                                boolean underline, boolean strikethrough) {
     }
 
     private static final class ParagraphCache {
@@ -1503,7 +1628,8 @@ public final class LayoutEngine {
         @Nullable ParagraphLayout layout;
     }
 
-    private record TextFragment(String value, PdfFont font, float fontSize, Color color, float width) {
+    private record TextFragment(String value, PdfFont font, float fontSize, Color color, float width,
+                                boolean underline, boolean strikethrough) {
     }
 
     private record TextLine(List<TextFragment> fragments, float width, float height, boolean hardBreak) {
@@ -1533,9 +1659,30 @@ public final class LayoutEngine {
         private float maximumFontSize;
 
         void add(ResolvedText text, float textWidth) {
-            fragments.add(new TextFragment(text.value(), text.font(), text.fontSize(), text.color(), textWidth));
+            fragments.add(new TextFragment(text.value(), text.font(), text.fontSize(), text.color(), textWidth,
+                text.underline(), text.strikethrough()));
             width += textWidth;
             maximumFontSize = Math.max(maximumFontSize, text.fontSize());
+        }
+
+        void trimTrailingWhitespace() {
+            var recomputeFontSize = false;
+            while (!fragments.isEmpty() && fragments.getLast().value().isBlank()) {
+                var removed = fragments.removeLast();
+                width -= removed.width();
+                if (removed.fontSize() >= maximumFontSize) {
+                    recomputeFontSize = true;
+                }
+            }
+            if (fragments.isEmpty()) {
+                width = 0f;
+                maximumFontSize = 0f;
+            } else if (recomputeFontSize) {
+                maximumFontSize = 0f;
+                for (var fragment : fragments) {
+                    maximumFontSize = Math.max(maximumFontSize, fragment.fontSize());
+                }
+            }
         }
 
         boolean empty() {
