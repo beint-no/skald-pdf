@@ -7,20 +7,12 @@ import org.skaldpdf.pdf.PdfNumbers;
 import org.skaldpdf.pdf.PdfPage;
 
 import java.util.ArrayList;
-import java.util.Map;
 import java.util.Objects;
 
 /**
  * GS1-128 (UCC/EAN-128): Code 128 with a leading FNC1 and AI-structured payload.
  */
 public final class Gs1128Barcode implements ImageSource {
-    private static final Map<String, Integer> FIXED_AI_LENGTHS = Map.ofEntries(
-        Map.entry("00", 18), Map.entry("01", 14), Map.entry("02", 14),
-        Map.entry("11", 6), Map.entry("12", 6), Map.entry("13", 6),
-        Map.entry("15", 6), Map.entry("16", 6), Map.entry("17", 6),
-        Map.entry("20", 2), Map.entry("414", 13), Map.entry("422", 3)
-    );
-
     private final String elementString;
     private final String hri;
     private final byte[] modules;
@@ -94,7 +86,7 @@ public final class Gs1128Barcode implements ImageSource {
         positive(height, "height");
         var scaleX = width / intrinsicWidth();
         var scaleY = height / intrinsicHeight();
-        var textHeight = fontSize * scaleY + 2f;
+        var textHeight = (fontSize + 2f) * scaleY;
         var barBottom = y + textHeight;
         var scaledModuleWidth = moduleWidth * scaleX;
         var barsX = x + Code128Barcode.QUIET_MODULES * scaledModuleWidth;
@@ -117,7 +109,7 @@ public final class Gs1128Barcode implements ImageSource {
             }
         }
         page.append(operators.append("f\nQ\n").toString());
-        drawLabel(page, x, y + 1f, width, fontSize * scaleY);
+        drawLabel(page, x, y + scaleY, width, fontSize * scaleY);
     }
 
     private void drawLabel(PdfPage page, float x, float baseline, float width, float scaledFontSize) {
@@ -159,7 +151,7 @@ public final class Gs1128Barcode implements ImageSource {
                 throw new IllegalArgumentException("GS1-128 AI is missing a closing parenthesis");
             }
             var ai = stripped.substring(cursor + 1, close);
-            if (!ai.chars().allMatch(Character::isDigit) || ai.length() < 2 || ai.length() > 4) {
+            if (!Ean13Barcode.isAsciiDigits(ai) || ai.length() < 2 || ai.length() > 4) {
                 throw new IllegalArgumentException("GS1-128 AI must be 2 to 4 digits: " + ai);
             }
             cursor = close + 1;
@@ -168,11 +160,18 @@ public final class Gs1128Barcode implements ImageSource {
             if (value.isEmpty()) {
                 throw new IllegalArgumentException("GS1-128 AI " + ai + " is missing a value");
             }
-            var fixed = fixedLength(ai);
+            for (int index = 0; index < value.length(); index++) {
+                var character = value.charAt(index);
+                if (character < 32 || character > 126) {
+                    throw new IllegalArgumentException("GS1-128 value contains an unsupported character");
+                }
+            }
+            var predefined = predefinedDataLength(ai);
+            var fixed = predefined > 0 ? predefined : ("422".equals(ai) ? 3 : 0);
             if (fixed > 0 && value.length() != fixed) {
                 throw new IllegalArgumentException("GS1-128 AI " + ai + " requires " + fixed + " characters");
             }
-            elements.add(new Ai(ai, value, fixed == 0));
+            elements.add(new Ai(ai, value, predefined == 0));
             cursor = next < 0 ? stripped.length() : next;
         }
         var payload = new StringBuilder();
@@ -180,41 +179,40 @@ public final class Gs1128Barcode implements ImageSource {
         for (int index = 0; index < elements.size(); index++) {
             var element = elements.get(index);
             hri.append('(').append(element.ai()).append(')').append(element.value());
-            payload.append(element.value());
-            if (element.variable() && index + 1 < elements.size()) {
+            payload.append(element.ai()).append(element.value());
+            if (element.requiresSeparator() && index + 1 < elements.size()) {
                 payload.append('\u001D');
             }
         }
         return new Parsed(stripped, hri.toString(), payload.toString());
     }
 
-    private static int fixedLength(String ai) {
-        var exact = FIXED_AI_LENGTHS.get(ai);
-        if (exact != null) {
-            return exact;
-        }
-        if (ai.length() == 4 && (ai.startsWith("310") || ai.startsWith("311") || ai.startsWith("312")
-            || ai.startsWith("313") || ai.startsWith("314") || ai.startsWith("315") || ai.startsWith("316")
-            || ai.startsWith("320") || ai.startsWith("330") || ai.startsWith("340") || ai.startsWith("350")
-            || ai.startsWith("351") || ai.startsWith("352") || ai.startsWith("356") || ai.startsWith("360"))) {
-            return 6;
-        }
-        return 0;
+    /**
+     * Data length for element strings in GS1 General Specifications Figure 7.8.5-2
+     * (predefined-length AIs that omit a trailing FNC1 separator).
+     */
+    private static int predefinedDataLength(String ai) {
+        return switch (ai.substring(0, 2)) {
+            case "00" -> ai.length() == 2 ? 18 : 0;
+            case "01", "02", "03" -> ai.length() == 2 ? 14 : 0;
+            case "04" -> ai.length() == 2 ? 16 : 0;
+            case "11", "12", "13", "14", "15", "16", "17", "18", "19" -> ai.length() == 2 ? 6 : 0;
+            case "20" -> ai.length() == 2 ? 2 : 0;
+            case "31", "32", "33", "34", "35", "36" -> ai.length() == 4 ? 6 : 0;
+            case "41" -> ai.length() == 3 ? 13 : 0;
+            default -> 0;
+        };
     }
 
     private static byte[] encode(String payload) {
         var symbols = new ArrayList<Integer>();
         symbols.add(Code128Barcode.START_C);
-        var checksum = Code128Barcode.START_C;
-        var weight = 1;
         symbols.add(Code128Barcode.FNC1);
-        checksum += Code128Barcode.FNC1 * weight++;
         var index = 0;
         var subsetC = true;
         while (index < payload.length()) {
             if (payload.charAt(index) == '\u001D') {
                 symbols.add(Code128Barcode.FNC1);
-                checksum += Code128Barcode.FNC1 * weight++;
                 index++;
                 continue;
             }
@@ -222,25 +220,25 @@ public final class Gs1128Barcode implements ImageSource {
                 && isDigit(payload.charAt(index + 1))) {
                 var symbol = (payload.charAt(index) - '0') * 10 + (payload.charAt(index + 1) - '0');
                 symbols.add(symbol);
-                checksum += symbol * weight++;
                 index += 2;
                 continue;
             }
             if (subsetC) {
                 symbols.add(Code128Barcode.CODE_B);
-                checksum += Code128Barcode.CODE_B * weight++;
                 subsetC = false;
             }
             var character = payload.charAt(index);
             if (character < 32 || character > 126) {
                 throw new IllegalArgumentException("GS1-128 value contains an unsupported character");
             }
-            var symbol = character - 32;
-            symbols.add(symbol);
-            checksum += symbol * weight++;
+            symbols.add(character - 32);
             index++;
         }
-        symbols.add(checksum % 103);
+        var checksum = symbols.getFirst() % 103;
+        for (int position = 1; position < symbols.size(); position++) {
+            checksum = (checksum + symbols.get(position) * (position % 103)) % 103;
+        }
+        symbols.add(checksum);
         symbols.add(Code128Barcode.STOP);
         return Code128Barcode.modulesFor(symbols.stream().mapToInt(Integer::intValue).toArray());
     }
@@ -256,7 +254,7 @@ public final class Gs1128Barcode implements ImageSource {
         return value;
     }
 
-    private record Ai(String ai, String value, boolean variable) {
+    private record Ai(String ai, String value, boolean requiresSeparator) {
     }
 
     private record Parsed(String raw, String hri, String payload) {
