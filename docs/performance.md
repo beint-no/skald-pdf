@@ -50,9 +50,11 @@ Vector, PEM) were measured or reviewed and are not used: they do not beat
 the current holder-class, packed-int, and JCA paths enough to justify
 `--enable-preview`.
 
-Compression has four immutable policies: `NONE`, `FAST`, `BALANCED`, and
+Deflate compression has four immutable policies: `NONE`, `FAST`, `BALANCED`, and
 `MAXIMUM`. `BALANCED` is the default. Deflate level changes CPU/size trade-offs;
-it does not alter image quality.
+it does not alter image quality. Opt-in `BROTLI_FAST`, `BROTLI_BALANCED`, and
+`BROTLI_MAXIMUM` policies are available through `skald-brotli` (see
+[Brotli support](brotli.md)).
 
 Downsampling or recompressing photographs can reduce files further, but it is
 intentionally not automatic. The correct pixel density and quality depend on

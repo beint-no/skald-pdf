@@ -104,6 +104,18 @@ class NorwegianInvoiceTest {
     }
 
     @Test
+    void textOnlyLinesDoNotCreatePhantomVatSpecificationRows() {
+        var text = Pdf.extractText(NorwegianInvoice.pdf(sample()
+            .line(new LineItem("Leveringsmerknad", "Ingen varelinje", BigDecimal.ZERO,
+                BigDecimal.ZERO, BigDecimal.ZERO))
+            .build()));
+        assertTrue(text.contains("Leveringsmerknad"), text);
+        assertTrue(text.contains("MVA-spesifikasjon 25 %"), text);
+        assertTrue(!text.contains("MVA-spesifikasjon 0 %"),
+            "Text-only line should not create a phantom VAT row:\n" + text);
+    }
+
+    @Test
     void quoteOrderAndProformaChangeChrome() {
         var quote = Pdf.extractText(NorwegianInvoice.pdf(sample()
             .kind(NorwegianInvoice.Kind.QUOTE)

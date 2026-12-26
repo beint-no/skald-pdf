@@ -29,13 +29,26 @@ def digest(path: Path) -> str:
 def main() -> None:
     args = arguments()
     source = args.source.expanduser().resolve(strict=True)
-    destination = args.destination.expanduser().resolve()
+    raw_destination = Path(os.path.abspath(args.destination.expanduser()))
+    destination = (
+        raw_destination.parent.resolve() / raw_destination.name
+        if raw_destination.name
+        else raw_destination.resolve()
+    )
+    resolved_destination = destination.resolve()
     if not source.is_dir():
         raise SystemExit(f"source is not a directory: {source}")
     if args.limit < 1:
         raise SystemExit("--limit must be positive")
-    if destination == source or source in destination.parents:
+    if (
+        destination == source
+        or source in destination.parents
+        or resolved_destination == source
+        or source in resolved_destination.parents
+    ):
         raise SystemExit("destination must not be inside source")
+    if destination in source.parents or resolved_destination in source.parents:
+        raise SystemExit("destination must not contain source")
 
     pdfs = sorted(
         (path for path in source.rglob("*") if path.is_file() and path.suffix.lower() == ".pdf"),
@@ -74,7 +87,7 @@ def main() -> None:
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
-    total = sum(path.stat().st_size for path in pdfs)
+    total = sum(row[2] for row in rows)
     print(f"selected {len(pdfs)} PDFs ({total:,} bytes) into {destination}")
 
 

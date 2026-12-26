@@ -8,6 +8,10 @@ import org.skaldpdf.invoice.no.NorwegianTheme;
 import org.skaldpdf.invoice.no.Party;
 import org.skaldpdf.image.ImageSource;
 import org.skaldpdf.layout.Document;
+import org.skaldpdf.layout.borders.Border;
+import org.skaldpdf.layout.borders.SolidBorder;
+import org.skaldpdf.layout.element.Cell;
+import org.skaldpdf.layout.element.Div;
 import org.skaldpdf.layout.element.Image;
 import org.skaldpdf.layout.element.Paragraph;
 import org.skaldpdf.layout.element.Table;
@@ -88,13 +92,25 @@ public final class NorwegianPackingSlip {
             table.addCell(NorwegianTheme.cell(NorwegianMoney.quantity(line.quantity()), false,
                 NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));
             table.addCell(NorwegianTheme.cell(line.location(), false, NorwegianTheme.FONT_SMALL, TextAlignment.LEFT));
-            table.addCell(NorwegianTheme.cell("☐", false, NorwegianTheme.FONT_SMALL, TextAlignment.LEFT));
+            table.addCell(checkboxCell());
         }
         document.add(table);
         if (!model.trackingUrl().isEmpty()) {
             document.add(new Image(new QrCode(model.trackingUrl())).scaleInto(72, 72).setMarginTop(18));
         }
         NorwegianTheme.branding(document, model.footer());
+    }
+
+    private static Cell checkboxCell() {
+        var box = new Div()
+            .setWidth(UnitValue.createPointValue(7.5f))
+            .setHeight(7.5f)
+            .setBorder(new SolidBorder(0.6f))
+            .setMarginTop(1f);
+        return new Cell()
+            .add(box)
+            .setBorder(Border.NO_BORDER)
+            .setPadding(2);
     }
 
     public static final class Model {

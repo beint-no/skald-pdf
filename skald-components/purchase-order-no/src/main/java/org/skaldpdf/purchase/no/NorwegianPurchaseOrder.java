@@ -55,6 +55,9 @@ public final class NorwegianPurchaseOrder {
             document.add(new Paragraph(model.shipTo().name())
                 .setFontSize(NorwegianTheme.FONT_NORMAL).setMarginBottom(0.2f));
             for (var line : model.shipTo().addressLines()) {
+                if (line.isBlank()) {
+                    continue;
+                }
                 document.add(new Paragraph(line)
                     .setFontSize(NorwegianTheme.FONT_NORMAL).setMarginBottom(0.2f));
             }
@@ -71,6 +74,13 @@ public final class NorwegianPurchaseOrder {
         for (var line : model.lines()) {
             table.addCell(NorwegianTheme.cell(line.description(), false, NorwegianTheme.FONT_SMALL, TextAlignment.LEFT));
             table.addCell(NorwegianTheme.cell(line.comment(), false, NorwegianTheme.FONT_SMALL, TextAlignment.LEFT));
+            if (line.textOnly()) {
+                table.addCell(NorwegianTheme.cell("", false, NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));
+                table.addCell(NorwegianTheme.cell("", false, NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));
+                table.addCell(NorwegianTheme.cell("", false, NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));
+                table.addCell(NorwegianTheme.cell("", false, NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));
+                continue;
+            }
             table.addCell(NorwegianTheme.cell(NorwegianMoney.quantity(line.quantity()), false,
                 NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));
             table.addCell(NorwegianTheme.cell(NorwegianMoney.format(line.unitPriceExVat()), false,

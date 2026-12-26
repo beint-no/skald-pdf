@@ -6,11 +6,12 @@ into a graph of tiny artifacts.
 
 ```text
 org.skaldpdf.packing.no ──┐
-org.skaldpdf.reminder.no ─┼──> org.skaldpdf.invoice.no ──> org.skaldpdf.layout ──┐
-org.skaldpdf.statement.no ┘         │                        org.skaldpdf.barcode ┼──> org.skaldpdf.core
-org.skaldpdf.labels                 ┘                             │               │
-org.skaldpdf.labels.shipping                         org.skaldpdf.fonts          │
-org.skaldpdf.sign / codec / optimize ────────────────────────────────────────────┘
+org.skaldpdf.reminder.no ─┼──> org.skaldpdf.invoice.no ──┐
+org.skaldpdf.statement.no ┘                              ├──> org.skaldpdf.layout ──┐
+org.skaldpdf.labels.shipping ────────────────────────────┘                          │
+org.skaldpdf.labels ────────────────────────────────────────> org.skaldpdf.barcode ─┼──> org.skaldpdf.core
+                                                              org.skaldpdf.fonts ───┤
+org.skaldpdf.sign / codec / optimize / brotli ──────────────────────────────────────┘
 ```
 
 ## Core

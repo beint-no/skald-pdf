@@ -9,8 +9,11 @@ import com.google.zxing.common.HybridBinarizer;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.text.TextPosition;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -44,6 +47,37 @@ class ProductStickerTest {
             var box = document.getPage(0).getMediaBox();
             assertEquals(org.skaldpdf.geom.PageSize.A4.getWidth(), box.getWidth(), 0.05);
         }
+        try (var fourteen = Loader.loadPDF(ProductSticker.sheet(Collections.nCopies(14, SOJA)));
+             var fifteen = Loader.loadPDF(ProductSticker.sheet(Collections.nCopies(15, SOJA)))) {
+            assertEquals(1, fourteen.getNumberOfPages());
+            assertEquals(2, fifteen.getNumberOfPages());
+        }
+    }
+
+    @Test
+    void longUnspacedCompositionStaysWithinStickerWidth() throws Exception {
+        var spec = new ProductSticker.Spec(
+            "SOJA-BA-L", "CN", "Softy Jacket", "L", "",
+            "80%Polyamide,20%Elastane,100%RecycledPolyesterLiningSuperLongNoSpacesTokenThatOverflowsTheEntireStickerWidth",
+            "8123613319580", "Orchid"
+        );
+        var bytes = ProductSticker.pdf(spec);
+        assertEquals("8123613319580", decode(bytes));
+        float[] maxEndX = {0f};
+        try (var document = Loader.loadPDF(bytes)) {
+            var stripper = new PDFTextStripper() {
+                @Override
+                protected void writeString(String text, List<TextPosition> positions) {
+                    for (var position : positions) {
+                        maxEndX[0] = Math.max(maxEndX[0], position.getEndX());
+                    }
+                }
+            };
+            stripper.getText(document);
+        }
+        assertTrue(maxEndX[0] <= ProductSticker.PAGE_SIZE.getWidth() - 9f,
+            "Composition overflowed sticker right edge: maxEndX=" + maxEndX[0]
+                + " pageWidth=" + ProductSticker.PAGE_SIZE.getWidth());
     }
 
     private static String decode(byte[] pdf) throws Exception {

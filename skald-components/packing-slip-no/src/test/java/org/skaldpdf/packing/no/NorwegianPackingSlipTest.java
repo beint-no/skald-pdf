@@ -7,6 +7,12 @@ import com.google.zxing.MultiFormatReader;
 import com.google.zxing.RGBLuminanceSource;
 import com.google.zxing.common.HybridBinarizer;
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.font.PDFont;
+import org.apache.pdfbox.rendering.ImageType;
+import org.apache.pdfbox.rendering.PDFRenderer;
+import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.util.Matrix;
+import org.apache.pdfbox.util.Vector;
 import org.junit.jupiter.api.Test;
 import org.skaldpdf.Pdf;
 import org.skaldpdf.invoice.no.Company;
@@ -16,9 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
-
-import org.apache.pdfbox.rendering.ImageType;
-import org.apache.pdfbox.rendering.PDFRenderer;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -39,6 +43,39 @@ class NorwegianPackingSlipTest {
         try (var parsed = Loader.loadPDF(bytes)) {
             assertEquals(1, parsed.getNumberOfPages());
         }
+    }
+
+    @Test
+    void checkboxesDoNotEmitNotdefGlyphs() throws Exception {
+        var bytes = NorwegianPackingSlip.pdf(sample().build());
+        var notdefCount = new AtomicInteger();
+        try (var parsed = Loader.loadPDF(bytes)) {
+            var stripper = new PDFTextStripper() {
+                @Override
+                protected void showGlyph(Matrix textRenderingMatrix, PDFont font, int code, Vector displacement)
+                    throws java.io.IOException {
+                    if (code == 0) {
+                        notdefCount.incrementAndGet();
+                    }
+                    super.showGlyph(textRenderingMatrix, font, code, displacement);
+                }
+            };
+            stripper.getText(parsed);
+            var image = new PDFRenderer(parsed).renderImageWithDPI(0, 144, ImageType.RGB);
+            // Verify visible checkbox ink in the rightmost column below the header row.
+            int rightColStart = (int) (image.getWidth() * 0.80);
+            int rightColEnd = (int) (image.getWidth() * 0.92);
+            int dark = 0;
+            for (int y = (int) (image.getHeight() * 0.34); y < (int) (image.getHeight() * 0.44); y++) {
+                for (int x = rightColStart; x < rightColEnd; x++) {
+                    if ((image.getRGB(x, y) & 0x00ff_ffff) != 0x00ff_ffff) {
+                        dark++;
+                    }
+                }
+            }
+            assertTrue(dark > 30, "Expected rendered checkbox strokes in the Pakket column, dark pixels=" + dark);
+        }
+        assertEquals(0, notdefCount.get(), "Packing slip must not emit .notdef (CID 0) glyphs");
     }
 
     @Test
