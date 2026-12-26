@@ -1468,6 +1468,7 @@ final class NativePdfWriter {
         private final boolean removeTrueTypeHinting;
         private final Map<CosValue.CosStream, java.util.BitSet> usedGlyphs;
         private final Map<CosValue.CosStream, java.util.BitSet> usedCids;
+        private final Set<CosValue.CosStream> selectedByGlyphId;
         private final Map<CosValue.CosReference, CosValue.CosReference> referenceAliases = new LinkedHashMap<>();
         private final boolean compressStreamsLosslessly;
         private final boolean deduplicateImagesLosslessly;
@@ -1497,6 +1498,7 @@ final class NativePdfWriter {
             var fontUsage = removeUnusedGlyphs ? source.fontUsage() : FontGlyphUsage.Usage.NONE;
             usedGlyphs = fontUsage.glyphsByProgram();
             usedCids = fontUsage.cidsByMap();
+            selectedByGlyphId = fontUsage.selectedByGlyphId();
             if (removeTrueTypeHinting || removeUnusedGlyphs) {
                 for (var reference : source.trueTypeFontProgramReferences()) {
                     if (source.resolve(reference) instanceof CosValue.CosStream program) {
@@ -1585,7 +1587,7 @@ final class NativePdfWriter {
             var replacement = replacements.get(stream);
             if (replacement == null && trueTypePrograms.contains(stream)) {
                 var stripped = source.optimizedTrueTypeProgram(stream, removeTrueTypeHinting,
-                    usedGlyphs.get(stream), compressionLevel);
+                    usedGlyphs.get(stream), selectedByGlyphId.contains(stream), compressionLevel);
                 if (stripped != stream) {
                     replacements.put(stream, stripped);
                     replacement = stripped;

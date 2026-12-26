@@ -14,7 +14,9 @@ import java.util.TreeMap;
  *
  * <p>{@link #withoutHinting} removes hinting and text-layout tables.
  * {@link #withoutUnusedGlyphs} empties the outlines and metrics of glyph IDs no
- * page uses while keeping every glyph ID stable.
+ * page uses while keeping every glyph ID stable. {@link #withoutCharacterTables}
+ * removes the tables that map characters and names, for programs whose glyphs are
+ * only ever selected by glyph ID.
  *
  * <p>PDF content positions every glyph itself, so layout tables (GSUB, GPOS, GDEF,
  * kern, ...) are never consulted, and hinting only tunes rasterisation on
@@ -26,6 +28,7 @@ final class TrueTypePrograms {
     private static final Set<String> REMOVED_TABLES = Set.of(
         "fpgm", "prep", "cvt ", "hdmx", "VDMX", "LTSH", "gasp",
         "GPOS", "GSUB", "GDEF", "JSTF", "BASE", "kern", "morx", "feat", "DSIG");
+    private static final Set<String> CHARACTER_TABLES = Set.of("cmap", "name", "OS/2");
     private static final int ARG_1_AND_2_ARE_WORDS = 0x0001;
     private static final int WE_HAVE_A_SCALE = 0x0008;
     private static final int MORE_COMPONENTS = 0x0020;
@@ -56,6 +59,29 @@ final class TrueTypePrograms {
         try {
             // Zeroed metrics keep the size of the program; the caller keeps it only when it compresses smaller.
             return prune(font, used);
+        } catch (RuntimeException malformed) {
+            return null;
+        }
+    }
+
+    /**
+     * The program without {@code cmap}, {@code name} and {@code OS/2}, or null when it has
+     * none of them or is not plain TrueType. {@code post} stays, because Apple's renderer
+     * smooths glyph edges differently without it. ISO 32000-2, 9.9 needs only
+     * {@code glyf}, {@code head}, {@code hhea}, {@code hmtx}, {@code loca} and {@code maxp} from
+     * a program that a CIDFontType2 font selects glyphs from.
+     */
+    static byte @Nullable [] withoutCharacterTables(byte[] font) {
+        try {
+            var tables = tables(font);
+            if (tables == null || !tables.containsKey("hhea") || !tables.containsKey("hmtx")
+                || !tables.keySet().removeAll(CHARACTER_TABLES)) {
+                return null;
+            }
+            var head = tables.get("head").clone();
+            put32(head, 8, 0);
+            tables.put("head", head);
+            return write(u32(font, 0), tables);
         } catch (RuntimeException malformed) {
             return null;
         }

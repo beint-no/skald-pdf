@@ -449,14 +449,14 @@ final class NativePdfParser {
 
     /**
      * The TrueType program without hinting and layout tables and, when {@code usedGlyphs}
-     * is known, without the outlines and metrics of glyphs no page draws
-     * ({@link TrueTypePrograms}). Flate-encoded with an updated {@code /Length1}; the
+     * is known, without the outlines and metrics of glyphs no page draws, and, when
+     * {@code selectedByGlyphId}, without character tables ({@link TrueTypePrograms}). Flate-encoded with an updated {@code /Length1}; the
      * original stream when it is not a plain unencrypted Flate or unfiltered TrueType
      * program or would not shrink.
      */
     CosStream optimizedTrueTypeProgram(CosStream stream, boolean removeHinting,
                                        java.util.@org.jspecify.annotations.Nullable BitSet usedGlyphs,
-                                       int compressionLevel) {
+                                       boolean selectedByGlyphId, int compressionLevel) {
         var dictionary = stream.dictionary();
         if (dictionary.get("F") != null || dictionary.get("FFilter") != null
             || dictionary.get("FDecodeParms") != null || dictionary.get("DecodeParms") != null) {
@@ -480,6 +480,10 @@ final class NativePdfParser {
         if (usedGlyphs != null) {
             var withoutUnused = TrueTypePrograms.withoutUnusedGlyphs(stripped, usedGlyphs);
             stripped = withoutUnused == null ? stripped : withoutUnused;
+        }
+        if (selectedByGlyphId) {
+            var withoutCharacters = TrueTypePrograms.withoutCharacterTables(stripped);
+            stripped = withoutCharacters == null ? stripped : withoutCharacters;
         }
         if (stripped == program) {
             return stream;
