@@ -66,33 +66,40 @@ public final class PdfOptimizer {
             && !options.experimentalJpegXl()) {
             throw new IllegalArgumentException("JPEG XL optimization requires experimentalJpegXl(true)");
         }
-        var output = new ByteArrayOutputStream(pdf.length);
+        var output = new ByteArrayOutputStream();
         try {
             var writer = new PdfWriter(output, new WriterProperties(options.streamCompression()));
             if (options.experimentalJpegXl()) writer = writer.withExperimentalJpegXl();
-            try (var document = new PdfDocument(new PdfReader(pdf), writer)) {
-                var constraints = document.canonicalRewriteConstraints();
-                if (!(constraints.isEmpty() || !options.preserveConformanceProfiles()
-                    && constraints.equals(Set.of(CanonicalRewriteConstraint.CONFORMANCE_PROFILE)))) {
-                    return pdf;
-                }
-                if (options.compressStreamsLosslessly()) {
-                    document.compressImportedStreamsLosslessly();
-                }
-                if (options.deduplicateImagesLosslessly()) {
-                    document.deduplicateImportedImagesLosslessly();
-                }
-                if (options.deduplicateFontProgramsLosslessly()) {
-                    document.deduplicateImportedFontProgramsLosslessly();
-                }
-                if (options.removeTrueTypeHinting()) {
-                    document.removeImportedTrueTypeHinting();
-                }
-                if (options.removeUnusedGlyphs()) {
-                    document.removeImportedUnusedGlyphs();
-                }
-                replaceImages(document, options, recompressor);
+            var document = new PdfDocument(new PdfReader(pdf), writer);
+            var constraints = document.canonicalRewriteConstraints();
+            var extendedOutput = options.experimentalJpegXl() || switch (options.streamCompression()) {
+                case BROTLI_FAST, BROTLI_BALANCED, BROTLI_MAXIMUM -> true;
+                case NONE, FAST, BALANCED, MAXIMUM -> false;
+            };
+            if (!(constraints.isEmpty() || !options.preserveConformanceProfiles() && !extendedOutput
+                && constraints.equals(Set.of(CanonicalRewriteConstraint.CONFORMANCE_PROFILE)))) {
+                return pdf;
             }
+            if (options.compressStreamsLosslessly()) {
+                document.compressImportedStreamsLosslessly();
+            }
+            if (options.deduplicateImagesLosslessly()) {
+                document.deduplicateImportedImagesLosslessly();
+            }
+            if (options.deduplicateFontProgramsLosslessly()) {
+                document.deduplicateImportedFontProgramsLosslessly();
+            }
+            if (options.removeTrueTypeHinting()) {
+                document.removeImportedTrueTypeHinting();
+            }
+            if (options.removeUnusedGlyphs()) {
+                document.removeImportedUnusedGlyphs();
+            }
+            replaceImages(document, options, recompressor);
+            // Close only when committing output: PdfDocument.close() runs the full canonical
+            // write, reparse and graph digest, while PdfReader(byte[]) and in-memory PdfWriter
+            // hold no OS resources when aborting early.
+            document.close();
         } catch (RuntimeException | StackOverflowError unsupported) {
             // Resources nested thousands of Forms deep exhaust the stack; such a file is kept like any other.
             return pdf;
@@ -106,14 +113,14 @@ public final class PdfOptimizer {
         try {
             for (var image : document.importedImages()) {
                 var target = downsampled(image, options);
-                if (!eligible(target.image(), target.options(), recompressor)) continue;
+                if (!eligible(target.image(), options, target.options().maxEdge(), recompressor)) continue;
                 CompletableFuture<Optional<ImageData>> result;
                 try {
                     result = recompressor.recompressAsync(target.image(), target.options());
                 } catch (RuntimeException unsupported) {
                     continue;
                 }
-                pending.addLast(new PendingImage(image, target, result));
+                pending.addLast(new PendingImage(image, target, options, result));
                 if (pending.size() == MAX_PENDING_IMAGES || pending.getFirst().result().isDone()) {
                     pending.removeFirst().apply(document, recompressor);
                 }
@@ -124,7 +131,8 @@ public final class PdfOptimizer {
         }
     }
 
-    private record PendingImage(EmbeddedImage original, Target target, CompletableFuture<Optional<ImageData>> result) {
+    private record PendingImage(EmbeddedImage original, Target target, OptimizeOptions policy,
+                                CompletableFuture<Optional<ImageData>> result) {
         void apply(PdfDocument document, ImageRecompressor recompressor) {
             ImageData data;
             try {
@@ -137,7 +145,6 @@ public final class PdfOptimizer {
             }
             if (data == null) return;
             var image = target.image();
-            var options = target.options();
             if (data.encoding() != recompressor.encoding() || data.hasAlpha()
                 || data.components() != 1 && data.components() != 3
                 || image.requiresOriginalDimensions()
@@ -145,9 +152,9 @@ public final class PdfOptimizer {
             ) {
                 return;
             }
-            if (data.jpeg()) data = OptimizedJpeg.mark(data, options,
-                image.jpeg() ? options.jpegQuality() : options.losslessQuality());
-            if (!options.worthReplacing(image.encodedLength(), data.sampleLength())) {
+            if (data.jpeg()) data = OptimizedJpeg.mark(data, policy,
+                image.jpeg() ? policy.jpegQuality() : policy.losslessQuality());
+            if (!policy.worthReplacing(image.encodedLength(), data.sampleLength())) {
                 return;
             }
             var resized = data.width() != image.width() || data.height() != image.height();
@@ -162,16 +169,17 @@ public final class PdfOptimizer {
         }
     }
 
-    private static boolean eligible(EmbeddedImage image, OptimizeOptions options, ImageRecompressor recompressor) {
+    private static boolean eligible(EmbeddedImage image, OptimizeOptions policy, int maxEdge,
+                                    ImageRecompressor recompressor) {
         var pixels = (long) image.width() * image.height();
-        if (image.jpegXl() || !image.safeToRecompress() || pixels <= 0 || pixels > options.maximumImagePixels()
-            || image.jpeg() && !options.recompressJpeg()
-            || !image.jpeg() && (!options.convertLosslessRaster()
-                || image.encodedLength() < options.minimumLosslessBytes())) {
+        if (image.jpegXl() || !image.safeToRecompress() || pixels <= 0 || pixels > policy.maximumImagePixels()
+            || image.jpeg() && !policy.recompressJpeg()
+            || !image.jpeg() && (!policy.convertLosslessRaster()
+                || image.encodedLength() < policy.minimumLosslessBytes())) {
             return false;
         }
         return !image.jpeg() || recompressor.encoding() != org.skaldpdf.image.ImageEncoding.JPEG
-            || !OptimizedJpeg.alreadySatisfies(image.encodedBytes(), options,
+            || !OptimizedJpeg.alreadySatisfies(image.encodedBytes(), policy, maxEdge,
                 image.width(), image.height(), image.requiresOriginalDimensions());
     }
 
@@ -198,7 +206,7 @@ public final class PdfOptimizer {
             }
         }
         var longest = Math.max(image.width(), image.height());
-        var edge = (int) Math.ceil(longest * options.downsampleToPixelsPerInch() / placed.getAsDouble());
+        var edge = (int) Math.ceil((double) longest * options.downsampleToPixelsPerInch() / placed.getAsDouble());
         return new Target(subject, options.withMaxEdge(Math.max(MINIMUM_EDGE, Math.min(options.maxEdge(), edge))));
     }
 

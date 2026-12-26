@@ -29,6 +29,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JpegliImageRecompressorTest {
     @Test
+    void acceptsLowestValidOptimizeOptionsQuality() {
+        var rgb = new byte[128 * 128 * 3];
+        new Random(53).nextBytes(rgb);
+        var source = pdfWith(ImageData.fromRgb(128, 128, rgb));
+        var options = OptimizeOptions.builder()
+            .jpegQuality(0.004f)
+            .losslessQuality(0.004f)
+            .minimumLosslessBytes(0)
+            .minimumSavingsBytes(1)
+            .minimumSavingsPercent(0)
+            .build();
+        var recompressor = new JpegliImageRecompressor();
+        try (var document = new PdfDocument(new PdfReader(source))) {
+            var encoded = recompressor.recompress(document.importedImages().getFirst(), options);
+            assertTrue(encoded.isPresent());
+            assertTrue(encoded.orElseThrow().jpeg());
+        }
+    }
+
+    @Test
     void convertsLosslessPdfRasterAndIsIdempotent() {
         var rgb = new byte[900 * 700 * 3];
         new Random(41).nextBytes(rgb);

@@ -191,7 +191,7 @@ public final class JpegliImageRecompressor implements ImageRecompressor {
     }
 
     private static JpegOptions jpegOptions(int quality) {
-        return new JpegOptions(quality, Chroma.YUV420, true, true, 0xffffff, MAXIMUM_OUTPUT_BYTES);
+        return new JpegOptions(Math.clamp(quality, 1, 100), Chroma.YUV420, true, true, 0xffffff, MAXIMUM_OUTPUT_BYTES);
     }
 
     private static DecodeLimits limits(long maximumPixels) {
