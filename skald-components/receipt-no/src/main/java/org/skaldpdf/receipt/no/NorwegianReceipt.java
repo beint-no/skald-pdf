@@ -86,6 +86,12 @@ public final class NorwegianReceipt {
         var totals = NorwegianInvoice.Totals.of(model.lines());
         for (var line : model.lines()) {
             table.addCell(NorwegianTheme.cell(line.description(), false, NorwegianTheme.FONT_SMALL, TextAlignment.LEFT));
+            if (line.textOnly()) {
+                table.addCell(NorwegianTheme.cell("", false, NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));
+                table.addCell(NorwegianTheme.cell("", false, NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));
+                table.addCell(NorwegianTheme.cell("", false, NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));
+                continue;
+            }
             table.addCell(NorwegianTheme.cell(NorwegianMoney.quantity(line.quantity()), false,
                 NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));
             table.addCell(NorwegianTheme.cell(NorwegianMoney.format(line.unitPriceExVat()), false,

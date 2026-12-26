@@ -89,7 +89,7 @@ public final class ProductSticker {
         }
     }
 
-    /** Tiles clothing labels onto a print sheet, 16-up on A4 by default. */
+    /** Tiles clothing labels onto a print sheet, 14-up (2×7) on A4 by default. */
     public static byte[] sheet(List<Spec> specs) {
         return sheet(PageSize.A4, specs);
     }
@@ -228,7 +228,7 @@ public final class ProductSticker {
         var fitted = new ArrayList<>(lines.subList(0, maxLines));
         var last = fitted.getLast();
         while (!last.isEmpty() && font.getWidth(last + "...", COMPOSITION_MIN_FONT) > maxWidth) {
-            last = last.substring(0, last.length() - 1).stripTrailing();
+            last = last.substring(0, last.offsetByCodePoints(last.length(), -1)).stripTrailing();
         }
         fitted.set(fitted.size() - 1, last.isEmpty() ? "..." : last + "...");
         return new WrappedComposition(COMPOSITION_MIN_FONT, List.copyOf(fitted));
@@ -238,6 +238,14 @@ public final class ProductSticker {
         var lines = new ArrayList<String>();
         var current = new StringBuilder();
         for (var word : words) {
+            if (font.getWidth(word, fontSize) > maxWidth) {
+                if (!current.isEmpty()) {
+                    lines.add(current.toString());
+                    current.setLength(0);
+                }
+                appendBrokenWord(lines, current, word, font, fontSize, maxWidth);
+                continue;
+            }
             var candidate = current.isEmpty() ? word : current + " " + word;
             if (font.getWidth(candidate, fontSize) <= maxWidth || current.isEmpty()) {
                 current.setLength(0);
@@ -252,6 +260,20 @@ public final class ProductSticker {
             lines.add(current.toString());
         }
         return List.copyOf(lines);
+    }
+
+    private static void appendBrokenWord(List<String> lines, StringBuilder current, String word,
+                                         PdfFont font, float fontSize, float maxWidth) {
+        for (int offset = 0; offset < word.length();) {
+            var end = offset + Character.charCount(word.codePointAt(offset));
+            var piece = word.substring(offset, end);
+            if (!current.isEmpty() && font.getWidth(current + piece, fontSize) > maxWidth) {
+                lines.add(current.toString());
+                current.setLength(0);
+            }
+            current.append(piece);
+            offset = end;
+        }
     }
 
     private static float compositionHeight(int lines, float fontSize) {

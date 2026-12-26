@@ -4,8 +4,10 @@ import org.apache.pdfbox.Loader;
 import org.junit.jupiter.api.Test;
 import org.skaldpdf.Pdf;
 import org.skaldpdf.invoice.no.Company;
+import org.skaldpdf.invoice.no.LineItem;
 import org.skaldpdf.invoice.no.Party;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 
@@ -37,5 +39,19 @@ class NorwegianReceiptTest {
         assertTrue(text.contains("Å betale"));
         assertTrue(text.contains("Betalt med Kort"));
         assertTrue(text.contains("MVA"));
+    }
+
+    @Test
+    void textOnlyLinesOmitAmounts() {
+        var text = Pdf.extractText(NorwegianReceipt.pdf(NorwegianReceipt.Model.builder()
+            .company(new Company("Nordlys Handel AS", "NO", "999888777",
+                "Storgata 10, 0184 Oslo, Norge", true))
+            .number("K-4402")
+            .issuedAt(LocalDateTime.of(2026, 8, 14, 14, 30))
+            .line("Kaffe", 2, "45.00", 25)
+            .line(new LineItem("Takk for handelen", "", BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("25")))
+            .build()));
+        assertTrue(text.lines().anyMatch(line -> line.strip().equals("Takk for handelen")),
+            "Text-only receipt line should omit amounts:\n" + text);
     }
 }

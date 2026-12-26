@@ -7,7 +7,6 @@ import org.skaldpdf.invoice.no.NorwegianTheme;
 import org.skaldpdf.invoice.no.Party;
 import org.skaldpdf.image.ImageSource;
 import org.skaldpdf.layout.Document;
-import org.skaldpdf.layout.borders.SolidBorder;
 import org.skaldpdf.layout.element.Paragraph;
 import org.skaldpdf.layout.element.Table;
 import org.skaldpdf.layout.properties.TextAlignment;
@@ -86,7 +85,8 @@ public final class NorwegianReminder {
                 "Renter " + NorwegianMoney.percent(model.interestRate())
                     + " · " + model.interestDays() + " rentedager");
         }
-        table.addCell(NorwegianTheme.empty(3).setBorderTop(new SolidBorder(2f)));
+        table.addRule(1.25f);
+        table.addCell(NorwegianTheme.empty(3));
         table.addCell(NorwegianTheme.cell("Til betaling", true, NorwegianTheme.FONT_SMALL, TextAlignment.LEFT));
         table.addCell(NorwegianTheme.cell(NorwegianMoney.format(model.currency(), model.payable()),
             true, NorwegianTheme.FONT_SMALL, TextAlignment.RIGHT));

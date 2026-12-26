@@ -264,6 +264,9 @@ public final class NorwegianInvoice {
     private static LinkedHashMap<BigDecimal, Totals> vatGroups(List<LineItem> lines) {
         var groups = new LinkedHashMap<BigDecimal, List<LineItem>>();
         for (var line : lines) {
+            if (line.textOnly()) {
+                continue;
+            }
             groups.computeIfAbsent(line.vatRate().stripTrailingZeros(), ignored -> new ArrayList<>()).add(line);
         }
         var result = new LinkedHashMap<BigDecimal, Totals>();
