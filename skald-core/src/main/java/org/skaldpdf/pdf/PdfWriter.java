@@ -25,6 +25,8 @@ public final class PdfWriter implements AutoCloseable {
     }
 
     public PdfWriter(Path path, WriterProperties properties) {
+        Objects.requireNonNull(path, "path");
+        Objects.requireNonNull(properties, "properties");
         this(open(path), properties, true);
     }
 

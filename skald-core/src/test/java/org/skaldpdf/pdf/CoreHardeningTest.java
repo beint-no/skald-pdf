@@ -1,16 +1,29 @@
 package org.skaldpdf.pdf;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.skaldpdf.colors.ColorConstants;
+import org.skaldpdf.event.AbstractPdfDocumentEvent;
+import org.skaldpdf.event.AbstractPdfDocumentEventHandler;
+import org.skaldpdf.event.PdfDocumentEvent;
+import org.skaldpdf.fonts.SkaldSans;
 import org.skaldpdf.geom.PageSize;
+import org.skaldpdf.image.ImageData;
+import org.skaldpdf.pdf.extgstate.PdfExtGState;
 import org.xml.sax.InputSource;
 
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterOutputStream;
+import java.io.IOException;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -254,6 +267,107 @@ class CoreHardeningTest {
             }
             assertNull(next);
         }
+    }
+
+    @Test
+    void assignsDistinctResourceNamesWhenStampingMultipleResourcesOntoImportedPages() {
+        var source = new ByteArrayOutputStream();
+        try (var doc = new PdfDocument(new PdfWriter(source))) {
+            var page = doc.addNewPage(PageSize.A4);
+            page.appendGeneratedText(SkaldSans.regular(), 12f, ColorConstants.BLACK, "Original", 40, 700, 40, 0);
+            ImageData.fromGray(1, 1, new byte[] {10}).drawOn(doc, page, 10, 10, 10, 10);
+            page.registerOpacity(0.5f);
+            page.registerAxialShading(0, 0, 10, 10, ColorConstants.BLACK, ColorConstants.WHITE);
+        }
+        var stamped = new ByteArrayOutputStream();
+        try (var doc = new PdfDocument(new PdfReader(source.toByteArray()), new PdfWriter(stamped))) {
+            var page = doc.getPage(1);
+            page.appendGeneratedText(SkaldSans.regular(), 12f, ColorConstants.BLACK, "StampRegular", 40, 620, 60, 0);
+            page.appendGeneratedText(SkaldSans.bold(), 12f, ColorConstants.BLACK, "StampBold", 40, 600, 60, 0);
+            var im1 = page.registerImage(ImageData.fromGray(1, 1, new byte[] {20}));
+            var im2 = page.registerImage(ImageData.fromGray(1, 1, new byte[] {30}));
+            assertFalse(im1.equals(im2), "Stamped images must not collide: " + im1 + " vs " + im2);
+            var gs1 = page.registerOpacity(0.25f);
+            var gs2 = page.registerOpacity(0.75f);
+            assertFalse(gs1.equals(gs2), "Stamped opacities must not collide: " + gs1 + " vs " + gs2);
+            var sh1 = page.registerAxialShading(0, 0, 5, 5, ColorConstants.BLACK, ColorConstants.GRAY);
+            var sh2 = page.registerAxialShading(5, 5, 10, 10, ColorConstants.GRAY, ColorConstants.WHITE);
+            assertFalse(sh1.equals(sh2), "Stamped shadings must not collide: " + sh1 + " vs " + sh2);
+        }
+        var extracted = PdfText.extract(stamped.toByteArray());
+        assertTrue(extracted.contains("Original"), extracted);
+        assertTrue(extracted.contains("StampRegular"), extracted);
+        assertTrue(extracted.contains("StampBold"), extracted);
+    }
+
+    @Test
+    void preservesDeterministicInsertionOrderForPageImageReplacements() {
+        var source = new ByteArrayOutputStream();
+        try (var doc = new PdfDocument(new PdfWriter(source))) {
+            var page = doc.addNewPage(PageSize.A4);
+            for (int index = 0; index < 12; index++) {
+                ImageData.fromGray(1, 1, new byte[] {(byte) index}).drawOn(doc, page, index * 10, 10, 5, 5);
+            }
+        }
+        try (var doc = new PdfDocument(new PdfReader(source.toByteArray()))) {
+            var expectedOrder = List.of(
+                "SkIm11", "SkIm2", "SkIm9", "SkIm1", "SkIm12", "SkIm4",
+                "SkIm7", "SkIm3", "SkIm10", "SkIm6", "SkIm8", "SkIm5");
+            for (var name : expectedOrder) {
+                doc.replaceImportedImage(1, name, ImageData.fromGray(1, 1, new byte[] {99}));
+            }
+            var actualOrder = doc.importedPageImageReplacements().keySet().stream()
+                .map(PdfDocument.ImportedImageKey::resourceName)
+                .toList();
+            assertEquals(expectedOrder, actualOrder);
+        }
+    }
+
+    @Test
+    void closesWriterOnErrorsAndValidatesPathConstructorBeforeOpening(@TempDir Path directory) {
+        var path = directory.resolve("never-created.pdf");
+        assertThrows(NullPointerException.class, () -> new PdfWriter(path, null));
+        assertFalse(Files.exists(path), "Null properties must fail before opening the target file");
+
+        var constructorFlushed = new AtomicBoolean();
+        var constructorOut = new FilterOutputStream(new ByteArrayOutputStream()) {
+            @Override
+            public void flush() throws IOException {
+                constructorFlushed.set(true);
+                super.flush();
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> new PdfDocument(
+            new PdfReader("not a pdf".getBytes(StandardCharsets.US_ASCII)),
+            new PdfWriter(constructorOut)));
+        assertTrue(constructorFlushed.get(), "Writer must be closed if PdfDocument construction fails");
+
+        var eventFlushed = new AtomicBoolean();
+        var eventOut = new FilterOutputStream(new ByteArrayOutputStream()) {
+            @Override
+            public void flush() throws IOException {
+                eventFlushed.set(true);
+                super.flush();
+            }
+        };
+        assertThrows(IllegalStateException.class, () -> {
+            try (var doc = new PdfDocument(new PdfWriter(eventOut))) {
+                doc.addNewPage(PageSize.A4);
+                doc.addEventHandler(PdfDocumentEvent.END_PAGE, new AbstractPdfDocumentEventHandler() {
+                    @Override
+                    protected void onAcceptedEvent(AbstractPdfDocumentEvent event) {
+                        throw new IllegalStateException("handler failure");
+                    }
+                });
+            }
+        });
+        assertTrue(eventFlushed.get(), "Writer must be closed even when an END_PAGE handler throws");
+    }
+
+    @Test
+    void rejectsNonFiniteOpacity() {
+        assertThrows(IllegalArgumentException.class, () -> new PdfExtGState().setFillOpacity(Float.NaN));
+        assertThrows(IllegalArgumentException.class, () -> new PdfExtGState().setFillOpacity(Float.POSITIVE_INFINITY));
     }
 
     private static byte[] minimalPdf(int rotate, String mediaBox, String cropBox) {

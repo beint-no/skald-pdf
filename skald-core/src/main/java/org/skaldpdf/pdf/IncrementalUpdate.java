@@ -42,6 +42,9 @@ public final class IncrementalUpdate {
         if (parser.encrypted()) {
             throw new IllegalArgumentException("Encrypted PDFs cannot be signed");
         }
+        if (field.pageNumber() > parser.pages().size()) {
+            throw new IllegalArgumentException("Signature targets a page that does not exist");
+        }
         var sigNumber = parser.maximumObjectNumber() + 1;
         var widgetNumber = sigNumber + 1;
         var catalogNumber = parser.catalogReference().objectNumber();
@@ -100,16 +103,16 @@ public final class IncrementalUpdate {
             .append(" /ByteRange [0 0000000000 0000000000 0000000000] /Contents <")
             .append("0".repeat(field.reservedContentBytes() * 2))
             .append('>');
-        if (field.pdfDate() != null) {
+        if (!field.pdfDate().isEmpty()) {
             body.append(" /M ").append(plainLiteral(field.pdfDate()));
         }
-        if (field.reason() != null) {
+        if (!field.reason().isEmpty()) {
             body.append(" /Reason ").append(plainLiteral(field.reason()));
         }
-        if (field.location() != null) {
+        if (!field.location().isEmpty()) {
             body.append(" /Location ").append(plainLiteral(field.location()));
         }
-        if (field.contact() != null) {
+        if (!field.contact().isEmpty()) {
             body.append(" /ContactInfo ").append(plainLiteral(field.contact()));
         }
         return body.append(" >>").toString();

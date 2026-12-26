@@ -7,6 +7,7 @@ import org.skaldpdf.geom.PageSize;
 import org.skaldpdf.image.ImageData;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -66,7 +67,10 @@ public final class PdfDocument implements AutoCloseable {
             }
             sourceParser.pages().forEach(page -> pages.add(new PdfPage(this, page)));
         } catch (RuntimeException exception) {
-            reader.close();
+            closeQuietly(reader, exception);
+            if (writer != null) {
+                closeQuietly(writer, exception);
+            }
             throw exception;
         }
     }
@@ -341,7 +345,7 @@ public final class PdfDocument implements AutoCloseable {
     }
 
     Map<ImportedImageKey, ImageData> importedPageImageReplacements() {
-        return Map.copyOf(importedPageImageReplacements);
+        return Collections.unmodifiableMap(new LinkedHashMap<>(importedPageImageReplacements));
     }
 
     boolean shouldCompressImportedStreamsLosslessly() {
@@ -393,16 +397,15 @@ public final class PdfDocument implements AutoCloseable {
             return;
         }
         closing = true;
-        try {
+        try (var activeWriter = writer) {
             var endPageHandlers = eventHandlers.getOrDefault(PdfDocumentEvent.END_PAGE, List.of());
             for (var page : pages) {
                 var event = new PdfDocumentEvent(this, page);
                 endPageHandlers.forEach(handler -> handler.accept(event));
             }
-            if (writer != null) {
-                try (writer) {
-                    new NativePdfWriter(writer.properties(), writer.experimentalJpegXl()).write(this, writer.output());
-                }
+            if (activeWriter != null) {
+                new NativePdfWriter(activeWriter.properties(), activeWriter.experimentalJpegXl())
+                    .write(this, activeWriter.output());
             }
         } finally {
             if (reader != null) {
@@ -410,6 +413,14 @@ public final class PdfDocument implements AutoCloseable {
             }
             closed = true;
             closing = false;
+        }
+    }
+
+    private static void closeQuietly(AutoCloseable resource, Throwable primary) {
+        try {
+            resource.close();
+        } catch (Exception suppressed) {
+            primary.addSuppressed(suppressed);
         }
     }
 

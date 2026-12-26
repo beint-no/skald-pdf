@@ -21,19 +21,19 @@ final class TrueTypeFont {
 
     TrueTypeFont(byte[] source) {
         this.source = Objects.requireNonNull(source, "source").clone();
-        require(source.length >= 12, "Truncated OpenType font");
-        var buffer = buffer(source);
+        require(this.source.length >= 12, "Truncated OpenType font");
+        var buffer = buffer(this.source);
         var numberOfTables = unsignedShort(buffer, 4);
-        require(numberOfTables > 0 && 12L + numberOfTables * 16L <= source.length,
+        require(numberOfTables > 0 && 12L + numberOfTables * 16L <= this.source.length,
             "Invalid OpenType table directory");
         var directory = new LinkedHashMap<String, Table>();
         for (int index = 0; index < numberOfTables; index++) {
             var offset = 12 + index * 16;
-            var tag = new String(source, offset, 4, java.nio.charset.StandardCharsets.US_ASCII);
+            var tag = new String(this.source, offset, 4, java.nio.charset.StandardCharsets.US_ASCII);
             var tableOffset = unsignedInt(buffer, offset + 8);
             var length = unsignedInt(buffer, offset + 12);
             require(tableOffset <= Integer.MAX_VALUE && length <= Integer.MAX_VALUE
-                    && tableOffset + length <= source.length,
+                    && tableOffset + length <= this.source.length,
                 "OpenType table is outside the font");
             directory.put(tag, new Table((int) tableOffset, (int) length));
         }
@@ -43,6 +43,9 @@ final class TrueTypeFont {
         var hhea = table("hhea");
         table("glyf");
         table("loca");
+        require(head.length >= 54, "Truncated head table");
+        require(maxp.length >= 6, "Truncated maxp table");
+        require(hhea.length >= 36, "Truncated hhea table");
         unitsPerEm = unsignedShort(buffer, head.offset + 18);
         glyphCount = unsignedShort(buffer, maxp.offset + 4);
         numberOfHorizontalMetrics = unsignedShort(buffer, hhea.offset + 34);
@@ -109,23 +112,24 @@ final class TrueTypeFont {
         var buffer = buffer(source);
         require(cmapTable.length >= 4, "Truncated cmap table");
         var count = unsignedShort(buffer, cmapTable.offset + 2);
+        var tableEnd = (long) cmapTable.offset + cmapTable.length;
         Format4 format4 = null;
         Format12 format12 = null;
         for (int index = 0; index < count; index++) {
             var record = cmapTable.offset + 4 + index * 8;
-            require(record + 8 <= cmapTable.offset + cmapTable.length, "Truncated cmap records");
+            require(record + 8L <= tableEnd, "Truncated cmap records");
             var platform = unsignedShort(buffer, record);
             var encoding = unsignedShort(buffer, record + 2);
             var subtableOffset = unsignedInt(buffer, record + 4);
-            require(subtableOffset <= Integer.MAX_VALUE, "Invalid cmap offset");
-            var offset = cmapTable.offset + (int) subtableOffset;
-            require(offset + 2 <= cmapTable.offset + cmapTable.length, "cmap subtable is outside the table");
+            var offsetLong = cmapTable.offset + subtableOffset;
+            require(offsetLong + 2L <= tableEnd, "cmap subtable is outside the table");
+            var offset = (int) offsetLong;
             var format = unsignedShort(buffer, offset);
             if (format == 12 && (platform == 0 || platform == 3) && format12 == null) {
-                format12 = new Format12(source, offset, cmapTable.offset + cmapTable.length);
+                format12 = new Format12(source, offset, (int) tableEnd);
             } else if (format == 4 && (platform == 0 || platform == 3)
                 && (encoding == 1 || encoding == 10 || platform == 0) && format4 == null) {
-                format4 = new Format4(source, offset, cmapTable.offset + cmapTable.length);
+                format4 = new Format4(source, offset, (int) tableEnd);
             }
         }
         require(format4 != null || format12 != null, "Font has no supported Unicode cmap");
@@ -133,7 +137,10 @@ final class TrueTypeFont {
         var full = format12;
         return codePoint -> {
             var glyph = full == null ? 0 : full.glyph(codePoint);
-            return glyph != 0 || bmp == null ? glyph : bmp.glyph(codePoint);
+            if (glyph == 0 && bmp != null) {
+                glyph = bmp.glyph(codePoint);
+            }
+            return glyph >= 0 && glyph < glyphCount ? glyph : 0;
         };
     }
 
@@ -230,29 +237,33 @@ final class TrueTypeFont {
     }
 
     private static final class Format12 implements Cmap {
-        private final int[] starts;
-        private final int[] ends;
-        private final int[] startGlyphs;
+        private final long[] starts;
+        private final long[] ends;
+        private final long[] startGlyphs;
 
         Format12(byte[] bytes, int offset, int tableEnd) {
+            require(offset + 16L <= tableEnd, "Invalid cmap format 12");
             var buffer = buffer(bytes);
             var length = unsignedInt(buffer, offset + 4);
             var groups = unsignedInt(buffer, offset + 12);
             require(length <= Integer.MAX_VALUE && groups <= Integer.MAX_VALUE
                 && offset + length <= tableEnd && 16L + groups * 12L <= length, "Invalid cmap format 12");
-            starts = new int[(int) groups];
-            ends = new int[(int) groups];
-            startGlyphs = new int[(int) groups];
+            starts = new long[(int) groups];
+            ends = new long[(int) groups];
+            startGlyphs = new long[(int) groups];
             for (int index = 0; index < starts.length; index++) {
                 var group = offset + 16 + index * 12;
-                starts[index] = buffer.getInt(group);
-                ends[index] = buffer.getInt(group + 4);
-                startGlyphs[index] = buffer.getInt(group + 8);
+                starts[index] = unsignedInt(buffer, group);
+                ends[index] = unsignedInt(buffer, group + 4);
+                startGlyphs[index] = unsignedInt(buffer, group + 8);
             }
         }
 
         @Override
         public int glyph(int codePoint) {
+            if (codePoint < 0) {
+                return 0;
+            }
             var low = 0;
             var high = starts.length - 1;
             while (low <= high) {
@@ -262,7 +273,8 @@ final class TrueTypeFont {
                 } else if (codePoint > ends[middle]) {
                     low = middle + 1;
                 } else {
-                    return startGlyphs[middle] + codePoint - starts[middle];
+                    var mapped = startGlyphs[middle] + (codePoint - starts[middle]);
+                    return mapped >= 0 && mapped <= Integer.MAX_VALUE ? (int) mapped : 0;
                 }
             }
             return 0;
@@ -271,6 +283,7 @@ final class TrueTypeFont {
 
     private static final class Format4 implements Cmap {
         private final byte[] bytes;
+        private final int subtableEnd;
         private final int segmentCount;
         private final int endCodes;
         private final int startCodes;
@@ -279,16 +292,18 @@ final class TrueTypeFont {
         private final boolean sortedEndCodes;
 
         Format4(byte[] bytes, int offset, int tableEnd) {
+            require(offset + 16L <= tableEnd, "Invalid cmap format 4");
             this.bytes = bytes;
             var buffer = buffer(bytes);
             var length = unsignedShort(buffer, offset + 2);
             require(offset + length <= tableEnd && length >= 16, "Invalid cmap format 4");
+            subtableEnd = offset + length;
             segmentCount = unsignedShort(buffer, offset + 6) / 2;
             endCodes = offset + 14;
             startCodes = endCodes + segmentCount * 2 + 2;
             deltas = startCodes + segmentCount * 2;
             rangeOffsets = deltas + segmentCount * 2;
-            require(rangeOffsets + segmentCount * 2 <= offset + length, "Truncated cmap format 4");
+            require(rangeOffsets + segmentCount * 2 <= subtableEnd, "Truncated cmap format 4");
             var sorted = true;
             var previousEnd = -1;
             for (int segment = 0; segment < segmentCount; segment++) {
@@ -321,7 +336,7 @@ final class TrueTypeFont {
                 return (codePoint + delta) & 0xffff;
             }
             var glyphOffset = rangeOffsets + segment * 2 + range + (codePoint - start) * 2;
-            if (glyphOffset + 2 > bytes.length) {
+            if (glyphOffset < rangeOffsets || glyphOffset + 2 > subtableEnd) {
                 return 0;
             }
             var glyph = u16(bytes, glyphOffset);
