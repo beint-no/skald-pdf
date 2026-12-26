@@ -105,7 +105,7 @@ public final class PdfOptimizer {
             return pdf;
         }
         var candidate = output.toByteArray();
-        return options.worthReplacing(pdf.length, candidate.length) ? candidate : pdf;
+        return options.worthReplacingFile(pdf.length, candidate.length) ? candidate : pdf;
     }
 
     private static void replaceImages(PdfDocument document, OptimizeOptions options, ImageRecompressor recompressor) {
@@ -154,7 +154,7 @@ public final class PdfOptimizer {
             }
             if (data.jpeg()) data = OptimizedJpeg.mark(data, policy,
                 image.jpeg() ? policy.jpegQuality() : policy.losslessQuality());
-            if (!policy.worthReplacing(image.encodedLength(), data.sampleLength())) {
+            if (!policy.worthReplacingImage(image.encodedLength(), data.sampleLength())) {
                 return;
             }
             var resized = data.width() != image.width() || data.height() != image.height();

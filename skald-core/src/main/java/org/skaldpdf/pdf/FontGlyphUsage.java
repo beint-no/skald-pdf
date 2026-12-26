@@ -46,9 +46,13 @@ final class FontGlyphUsage {
         this.parser = parser;
     }
 
-    /** Drawn glyph IDs per TrueType program and drawn CIDs per {@code /CIDToGIDMap} stream. */
-    record Usage(Map<CosStream, BitSet> glyphsByProgram, Map<CosStream, BitSet> cidsByMap) {
-        static final Usage NONE = new Usage(Map.of(), Map.of());
+    /**
+     * Drawn glyph IDs per TrueType program, drawn CIDs per {@code /CIDToGIDMap} stream, and
+     * the programs whose character mapping tables no reader needs.
+     */
+    record Usage(Map<CosStream, BitSet> glyphsByProgram, Map<CosStream, BitSet> cidsByMap,
+                 Set<CosStream> selectedByGlyphId) {
+        static final Usage NONE = new Usage(Map.of(), Map.of(), Set.of());
     }
 
     static Usage analyze(NativePdfParser parser) {
@@ -58,7 +62,7 @@ final class FontGlyphUsage {
         }
         usage.markInteractiveFormFonts();
         var fonts = parser.documentFonts();
-        return new Usage(usage.glyphsByProgram(fonts), usage.cidsByMap(fonts));
+        return new Usage(usage.glyphsByProgram(fonts), usage.cidsByMap(fonts), usage.selectedByGlyphId(fonts));
     }
 
     private void page(ImportedPage page) {
@@ -296,6 +300,26 @@ final class FontGlyphUsage {
             }
         }
         result.keySet().removeAll(excluded);
+        return result;
+    }
+
+    /**
+     * Programs that every font in the document selects glyphs from by glyph ID, with a
+     * {@code /ToUnicode} map for text extraction. Fonts that forms or appearances can reach
+     * are left out, because a reader that edits a field maps typed characters itself.
+     */
+    private Set<CosStream> selectedByGlyphId(List<CosDictionary> fonts) {
+        var result = Collections.newSetFromMap(new IdentityHashMap<CosStream, Boolean>());
+        var excluded = Collections.newSetFromMap(new IdentityHashMap<CosStream, Boolean>());
+        for (var font : fonts) {
+            var program = program(font);
+            if (program != null && !unknown.contains(font) && resolve(font.get("ToUnicode")) instanceof CosStream) {
+                result.add(program);
+            } else {
+                excluded.addAll(programsOf(font));
+            }
+        }
+        result.removeAll(excluded);
         return result;
     }
 

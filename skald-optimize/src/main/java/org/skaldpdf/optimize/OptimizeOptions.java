@@ -21,6 +21,8 @@ public final class OptimizeOptions {
     private final int minimumLosslessBytes;
     private final int minimumSavingsBytes;
     private final int minimumSavingsPercent;
+    private final int minimumFileSavingsBytes;
+    private final int minimumFileSavingsPercent;
     private final int downsampleAbovePixelsPerInch;
     private final int downsampleToPixelsPerInch;
     private final boolean removeTrueTypeHinting;
@@ -33,7 +35,8 @@ public final class OptimizeOptions {
     public OptimizeOptions(int maxEdge, float jpegQuality, boolean recompressJpeg) {
         this(builder().maxEdge(maxEdge).jpegQuality(jpegQuality).losslessQuality(jpegQuality)
             .recompressJpeg(recompressJpeg).minimumLosslessBytes(0)
-            .minimumSavingsBytes(1).minimumSavingsPercent(0));
+            .minimumSavingsBytes(1).minimumSavingsPercent(0)
+            .minimumFileSavingsBytes(1).minimumFileSavingsPercent(0));
     }
 
     private OptimizeOptions(Builder builder) {
@@ -52,6 +55,8 @@ public final class OptimizeOptions {
         minimumLosslessBytes = builder.minimumLosslessBytes;
         minimumSavingsBytes = builder.minimumSavingsBytes;
         minimumSavingsPercent = builder.minimumSavingsPercent;
+        minimumFileSavingsBytes = builder.minimumFileSavingsBytes;
+        minimumFileSavingsPercent = builder.minimumFileSavingsPercent;
         downsampleAbovePixelsPerInch = builder.downsampleAbovePixelsPerInch;
         downsampleToPixelsPerInch = builder.downsampleToPixelsPerInch;
         removeTrueTypeHinting = builder.removeTrueTypeHinting;
@@ -63,7 +68,8 @@ public final class OptimizeOptions {
      * Supplier invoices, receipts, and other camera-heavy business attachments:
      * 2400 px, JPEG quality 75, lossless-raster quality 90, 20 MP, exact
      * stream compression, exact image/font-program sharing, a 16 KiB
-     * lossless-raster work floor, 4 KiB / 2% savings gates, and images painted
+     * lossless-raster work floor, savings gates of 4 KiB / 2% per image and
+     * 512 bytes / 1% for the whole file, and images painted
      * above 450 ppi downsampled to 300 ppi of their largest placement, and
      * TrueType hinting, layout tables and the data of glyphs no page draws
      * removed from embedded fonts.
@@ -138,12 +144,24 @@ public final class OptimizeOptions {
         return minimumLosslessBytes;
     }
 
+    /** Bytes a replaced image must save. */
     public int minimumSavingsBytes() {
         return minimumSavingsBytes;
     }
 
+    /** Percentage a replaced image must save. */
     public int minimumSavingsPercent() {
         return minimumSavingsPercent;
+    }
+
+    /** Bytes the whole file must save, or the original is returned. */
+    public int minimumFileSavingsBytes() {
+        return minimumFileSavingsBytes;
+    }
+
+    /** Percentage the whole file must save, or the original is returned. */
+    public int minimumFileSavingsPercent() {
+        return minimumFileSavingsPercent;
     }
 
     /**
@@ -190,6 +208,8 @@ public final class OptimizeOptions {
             .preserveConformanceProfiles(preserveConformanceProfiles).maximumImagePixels(maximumImagePixels)
             .minimumLosslessBytes(minimumLosslessBytes).minimumSavingsBytes(minimumSavingsBytes)
             .minimumSavingsPercent(minimumSavingsPercent)
+            .minimumFileSavingsBytes(minimumFileSavingsBytes)
+            .minimumFileSavingsPercent(minimumFileSavingsPercent)
             .downsampleAbovePixelsPerInch(downsampleAbovePixelsPerInch)
             .downsampleToPixelsPerInch(downsampleToPixelsPerInch)
             .removeTrueTypeHinting(removeTrueTypeHinting)
@@ -197,10 +217,17 @@ public final class OptimizeOptions {
         return builder.build();
     }
 
-    boolean worthReplacing(long originalBytes, long candidateBytes) {
+    boolean worthReplacingImage(long originalBytes, long candidateBytes) {
+        return saves(originalBytes, candidateBytes, minimumSavingsBytes, minimumSavingsPercent);
+    }
+
+    boolean worthReplacingFile(long originalBytes, long candidateBytes) {
+        return saves(originalBytes, candidateBytes, minimumFileSavingsBytes, minimumFileSavingsPercent);
+    }
+
+    private static boolean saves(long originalBytes, long candidateBytes, int bytes, int percent) {
         var saved = originalBytes - candidateBytes;
-        return saved >= minimumSavingsBytes
-            && saved * 100 >= originalBytes * minimumSavingsPercent;
+        return saved >= bytes && saved * 100 >= originalBytes * percent;
     }
 
     int markerFingerprint() {
@@ -219,7 +246,8 @@ public final class OptimizeOptions {
         quality(jpegQuality, "jpegQuality");
         quality(losslessQuality, "losslessQuality");
         if (maximumImagePixels < 1 || minimumLosslessBytes < 0 || minimumSavingsBytes < 0
-            || minimumSavingsPercent < 0 || minimumSavingsPercent > 100) {
+            || minimumSavingsPercent < 0 || minimumSavingsPercent > 100
+            || minimumFileSavingsBytes < 0 || minimumFileSavingsPercent < 0 || minimumFileSavingsPercent > 100) {
             throw new IllegalArgumentException("Image limits and savings thresholds are outside their supported range");
         }
         if (downsampleAbovePixelsPerInch != 0 && (downsampleToPixelsPerInch < 72
@@ -254,6 +282,8 @@ public final class OptimizeOptions {
         private int minimumLosslessBytes = 16 * 1024;
         private int minimumSavingsBytes = 4096;
         private int minimumSavingsPercent = 2;
+        private int minimumFileSavingsBytes = 512;
+        private int minimumFileSavingsPercent = 1;
         private int downsampleAbovePixelsPerInch = 450;
         private int downsampleToPixelsPerInch = 300;
         private boolean removeTrueTypeHinting = true;
@@ -327,6 +357,7 @@ public final class OptimizeOptions {
             return this;
         }
 
+        /** Smallest saving that justifies re-encoding an image, which can lose detail. */
         public Builder minimumSavingsBytes(int value) {
             minimumSavingsBytes = value;
             return this;
@@ -334,6 +365,17 @@ public final class OptimizeOptions {
 
         public Builder minimumSavingsPercent(int value) {
             minimumSavingsPercent = value;
+            return this;
+        }
+
+        /** Smallest saving for the whole file; lower than for one image, because most steps lose nothing. */
+        public Builder minimumFileSavingsBytes(int value) {
+            minimumFileSavingsBytes = value;
+            return this;
+        }
+
+        public Builder minimumFileSavingsPercent(int value) {
+            minimumFileSavingsPercent = value;
             return this;
         }
 

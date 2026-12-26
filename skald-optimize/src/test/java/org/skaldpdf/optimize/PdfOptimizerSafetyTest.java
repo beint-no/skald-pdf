@@ -629,6 +629,45 @@ class PdfOptimizerSafetyTest {
     }
 
     @Test
+    void dropsCharacterTablesOnlyFromFontsSelectedByGlyphIdWithATextMap() throws Exception {
+        var source = pdfWithWholeFont();
+        assertTrue(fontTables(source).containsAll(CHARACTER_TABLES));
+
+        var optimized = PdfOptimizer.recompress(source, TEST_OPTIONS);
+
+        assertTrue(java.util.Collections.disjoint(fontTables(optimized), CHARACTER_TABLES));
+        assertTrue(fontTables(optimized).containsAll(java.util.Set.of("glyf", "head", "hhea", "hmtx", "loca", "maxp", "post")));
+        try (var before = Loader.loadPDF(source); var after = Loader.loadPDF(optimized)) {
+            assertEquals(new PDFTextStripper().getText(before), new PDFTextStripper().getText(after));
+        }
+        assertArrayEquals(optimized, PdfOptimizer.recompress(optimized, TEST_OPTIONS));
+
+        var withoutTextMap = editFirstPage(source, (document, page) -> {
+            for (var name : page.getResources().getFontNames()) {
+                page.getResources().getFont(name).getCOSObject().removeItem(COSName.TO_UNICODE);
+            }
+        });
+        assertTrue(fontTables(PdfOptimizer.recompress(withoutTextMap, TEST_OPTIONS)).containsAll(CHARACTER_TABLES));
+
+        var usedByForm = editFirstPage(source, (document, page) -> {
+            var form = new org.apache.pdfbox.pdmodel.interactive.form.PDAcroForm(document);
+            form.setDefaultResources(page.getResources());
+            document.getDocumentCatalog().setAcroForm(form);
+        });
+        assertTrue(fontTables(PdfOptimizer.recompress(usedByForm, TEST_OPTIONS)).containsAll(CHARACTER_TABLES));
+    }
+
+    @Test
+    void fileSavingsGateIsSeparateFromTheImageGate() throws Exception {
+        var source = pdfWithDuplicateFontPrograms();
+        var strict = OptimizeOptions.builder().minimumFileSavingsPercent(100).build();
+        assertSame(source, PdfOptimizer.recompress(source, strict));
+
+        var strictImagesOnly = OptimizeOptions.builder().minimumSavingsBytes(Integer.MAX_VALUE).build();
+        assertTrue(PdfOptimizer.recompress(source, strictImagesOnly).length < source.length);
+    }
+
+    @Test
     void findsAndReplacesImagesInsideNestedFormXObjects() throws Exception {
         var source = nestedFormPdf();
         var optimized = PdfOptimizer.recompress(source, TEST_OPTIONS);
@@ -1062,6 +1101,62 @@ class PdfOptimizerSafetyTest {
             }
         }
         return programs.size();
+    }
+
+    private static final java.util.Set<String> CHARACTER_TABLES = java.util.Set.of("cmap", "name", "OS/2");
+
+    private interface PageEdit {
+        void apply(PDDocument document, PDPage page) throws Exception;
+    }
+
+    private static byte[] editFirstPage(byte[] source, PageEdit edit) throws Exception {
+        try (var document = Loader.loadPDF(source)) {
+            edit.apply(document, document.getPage(0));
+            var output = new ByteArrayOutputStream();
+            document.save(output);
+            return output.toByteArray();
+        }
+    }
+
+    private static byte[] pdfWithWholeFont() throws Exception {
+        try (var document = new PDDocument();
+             var program = java.nio.file.Files.newInputStream(java.nio.file.Path.of(
+                 "skald-fonts/src/main/resources/org/skaldpdf/fonts/SkaldSans-Regular.ttf"))) {
+            var page = new PDPage(PDRectangle.A4);
+            document.addPage(page);
+            var font = PDType0Font.load(document, program, false);
+            try (var content = new PDPageContentStream(document, page)) {
+                content.beginText();
+                content.newLineAtOffset(72, 740);
+                content.setFont(font, 12);
+                content.showText("Whole font program");
+                content.endText();
+            }
+            var output = new ByteArrayOutputStream();
+            document.save(output);
+            return output.toByteArray();
+        }
+    }
+
+    /** Tables that every embedded TrueType program on the first page has. */
+    private static java.util.Set<String> fontTables(byte[] pdf) throws Exception {
+        java.util.Set<String> result = null;
+        try (var document = Loader.loadPDF(pdf)) {
+            var resources = document.getPage(0).getResources();
+            for (var name : resources.getFontNames()) {
+                var font = resources.getFont(name).getFontDescriptor().getFontFile2().toByteArray();
+                var tables = new java.util.TreeSet<String>();
+                for (int record = 12; record < 12 + 16 * font[5]; record += 16) {
+                    tables.add(new String(font, record, 4, java.nio.charset.StandardCharsets.ISO_8859_1));
+                }
+                if (result == null) {
+                    result = tables;
+                } else {
+                    result.retainAll(tables);
+                }
+            }
+        }
+        return result;
     }
 
     private static int fontResourceCount(PDResources resources) {

@@ -245,7 +245,8 @@ Like other Glimt uses, classpath applications enable native access with
 
 The attachment preset uses a 2400-pixel longest edge, quality 75 for existing
 JPEGs, quality 90 for lossless rasters, a 20-megapixel decode ceiling, a 16 KiB
-lossless-raster work floor, and 2% / 4 KiB savings gates. It also compresses
+lossless-raster work floor, and savings gates of 2% / 4 KiB per image and 1% / 512
+bytes for the whole file. It also compresses
 raw and ASCII-armoured streams, selectively improves weak Flate streams, and
 shares byte-identical simple image XObjects and embedded font program streams
 without changing decoded bytes.
