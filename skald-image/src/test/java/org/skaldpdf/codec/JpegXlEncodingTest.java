@@ -50,4 +50,41 @@ class JpegXlEncodingTest {
         assertThrows(IllegalArgumentException.class, () -> new JpegXlOptions(-1, 7));
         assertThrows(IllegalArgumentException.class, () -> new JpegXlOptions(1, 10));
     }
+
+    @Test
+    void rejectsOrientationTransformsInExperimentalPdfPath() throws Exception {
+        var image = new java.awt.image.BufferedImage(64, 32, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var jpeg = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "jpeg", jpeg);
+        var base = jpeg.toByteArray();
+        for (int orientation : new int[] {3, 6}) {
+            var withExif = insertExifOrientation(base, orientation);
+            var source = ImageData.fromJpeg(withExif);
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> NativeImages.jpegXlEncode(source, JpegXlOptions.lossless()),
+                    "orientation=" + orientation);
+        }
+    }
+
+    private static byte[] insertExifOrientation(byte[] jpeg, int orientation) {
+        var exif =
+                new byte[] {
+                    'E', 'x', 'i', 'f', 0, 0,
+                    'M', 'M', 0, 42, 0, 0, 0, 8,
+                    0, 1,
+                    0x01, 0x12, 0x00, 0x03, 0, 0, 0, 1, 0, (byte) orientation, 0, 0,
+                    0, 0, 0, 0
+                };
+        var out = new java.io.ByteArrayOutputStream(jpeg.length + exif.length + 4);
+        out.write(jpeg, 0, 2);
+        out.write(0xff);
+        out.write(0xe1);
+        var length = exif.length + 2;
+        out.write((length >>> 8) & 0xff);
+        out.write(length & 0xff);
+        out.writeBytes(exif);
+        out.write(jpeg, 2, jpeg.length - 2);
+        return out.toByteArray();
+    }
 }

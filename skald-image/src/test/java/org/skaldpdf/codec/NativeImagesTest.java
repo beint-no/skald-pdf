@@ -27,6 +27,18 @@ class NativeImagesTest {
     }
 
     @Test
+    void preparesJpegWithJdkFallbackWhenTurboJpegIsUnavailable() throws Exception {
+        var jpeg = imageIoJpeg(noisyRaster(640, 480), 0.90f);
+        var prepared = NativeImages.prepare(jpeg, new PrepareOptions(320, 75), false);
+        assertTrue(prepared.jpeg());
+        assertEquals(320, prepared.width());
+        assertEquals(240, prepared.height());
+        var decoded = ImageIO.read(new java.io.ByteArrayInputStream(prepared.samples()));
+        assertEquals(320, decoded.getWidth());
+        assertEquals(240, decoded.getHeight());
+    }
+
+    @Test
     @EnabledIf("jpegPresent")
     void turboJpegRoundTripsAndBeatsImageIoOnANoisyPhoto() throws Exception {
         var raster = noisyRaster(640, 480);

@@ -40,6 +40,7 @@ final class JpegXl {
     private static final MethodHandle BUFFER_SIZE;
     private static final MethodHandle SET_BUFFER;
     private static final MethodHandle COLOR_PROFILE;
+    private static final MethodHandle KEEP_ORIENTATION;
     static final boolean AVAILABLE;
     private static final boolean PDF_AVAILABLE;
 
@@ -47,7 +48,7 @@ final class JpegXl {
         var lookup = LIBRARY;
         if (lookup.isEmpty()) {
             CREATE = DESTROY = SUBSCRIBE = SET_INPUT = CLOSE_INPUT = PROCESS = BASIC = BUFFER_SIZE = SET_BUFFER
-                = COLOR_PROFILE = null;
+                = COLOR_PROFILE = KEEP_ORIENTATION = null;
             AVAILABLE = false;
             PDF_AVAILABLE = false;
         } else {
@@ -71,19 +72,24 @@ final class JpegXl {
             AVAILABLE = true;
             var pdfSupported = false;
             MethodHandle colorProfile = null;
+            MethodHandle keepOrientation = null;
             try {
                 var version = downcall(lib, "JxlDecoderVersion", FunctionDescriptor.of(ValueLayout.JAVA_INT));
                 if ((int) version.invokeExact() >= 11000) {
                     colorProfile = downcall(lib, "JxlDecoderGetColorAsEncodedProfile", FunctionDescriptor.of(
                         ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+                    keepOrientation = downcall(lib, "JxlDecoderSetKeepOrientation", FunctionDescriptor.of(
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
                     pdfSupported = true;
                 }
             } catch (Throwable unavailable) {
                 pdfSupported = false;
                 colorProfile = null;
+                keepOrientation = null;
             }
             PDF_AVAILABLE = pdfSupported;
             COLOR_PROFILE = colorProfile;
+            KEEP_ORIENTATION = keepOrientation;
         }
     }
 
@@ -116,6 +122,9 @@ final class JpegXl {
                 throw new IllegalStateException("JxlDecoderCreate failed");
             }
             try {
+                if (pdf) {
+                    check((int) KEEP_ORIENTATION.invokeExact(decoder, 1));
+                }
                 check((int) SUBSCRIBE.invokeExact(decoder, BASIC_INFO | FULL_IMAGE));
                 var input = arena.allocateFrom(ValueLayout.JAVA_BYTE, jxl);
                 check((int) SET_INPUT.invokeExact(decoder, input, (long) jxl.length));
