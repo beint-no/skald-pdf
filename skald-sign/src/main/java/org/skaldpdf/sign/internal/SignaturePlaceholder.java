@@ -50,7 +50,7 @@ public final class SignaturePlaceholder {
         if (index < 0) {
             throw new IllegalArgumentException("PDF does not contain an unsigned signature placeholder");
         }
-        return parseAt(pdf, index);
+        return parseAt(pdf, index, true);
     }
 
     public static List<SignaturePlaceholder> findAll(byte[] pdf) {
@@ -61,9 +61,19 @@ public final class SignaturePlaceholder {
             if (index < 0) {
                 return List.copyOf(result);
             }
-            result.add(parseAt(pdf, index));
+            result.add(parseAt(pdf, index, false));
             from = index + BYTE_RANGE.length;
         }
+    }
+
+    public boolean covers(byte[] pdf, boolean lastSignature) {
+        var end = (long) byteRange[2] + byteRange[3];
+        return byteRange[0] == 0
+            && byteRange[1] == contentsOpen
+            && byteRange[2] == contentsClose + 1
+            && byteRange[3] > 0
+            && end <= pdf.length
+            && (!lastSignature || end == pdf.length);
     }
 
     public byte[] digest(byte[] pdf) {
@@ -135,7 +145,7 @@ public final class SignaturePlaceholder {
         return byteRange.clone();
     }
 
-    private static SignaturePlaceholder parseAt(byte[] pdf, int byteRangeStart) {
+    private static SignaturePlaceholder parseAt(byte[] pdf, int byteRangeStart, boolean forSealing) {
         var numbersStart = byteRangeStart + BYTE_RANGE.length;
         var numbers = parseNumbers(pdf, numbersStart, 4);
         var firstLengthOffset = indexOf(pdf, "0000000000".getBytes(StandardCharsets.US_ASCII), numbersStart);
@@ -148,7 +158,7 @@ public final class SignaturePlaceholder {
         if (close < 0) {
             throw new IllegalArgumentException("Signature /Contents hex is not terminated");
         }
-        if (numbers[1] == 0 && numbers[2] == 0 && numbers[3] == 0) {
+        if (forSealing && numbers[1] == 0 && numbers[2] == 0 && numbers[3] == 0) {
             numbers = new int[] {0, open, close + 1, pdf.length - (close + 1)};
         }
         var before = dictionarySlice(pdf, Math.max(0, byteRangeStart - 96), open);

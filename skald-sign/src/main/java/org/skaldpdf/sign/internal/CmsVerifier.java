@@ -3,6 +3,7 @@ package org.skaldpdf.sign.internal;
 import org.skaldpdf.sign.SignatureVerification;
 
 import java.io.ByteArrayInputStream;
+import java.math.BigInteger;
 import java.security.GeneralSecurityException;
 import java.security.Signature;
 import java.security.cert.CertificateFactory;
@@ -37,14 +38,25 @@ public final class CmsVerifier {
                     "CMS is missing the signer certificate", notes);
             }
             var certificates = signedData.enter(0xa0);
-            var certificate = parseCertificate(certificates.readEncoded());
+            var embeddedCertificates = new ArrayList<X509Certificate>();
+            while (certificates.hasMore()) {
+                embeddedCertificates.add(parseCertificate(certificates.readEncoded()));
+            }
+            if (embeddedCertificates.isEmpty()) {
+                return failure(fieldName, reason, location, contact, pdfDate, subFilter,
+                    "CMS is missing the signer certificate", notes);
+            }
             if (signedData.peekTag() == 0xa1) {
                 signedData.enter(); // CRLs, unused
             }
             var signerInfos = signedData.enter(0x31);
             var signerInfo = signerInfos.enter(0x30);
             signerInfo.enter(); // version
-            signerInfo.enter(); // sid
+            var certificate = matchSignerCertificate(signerInfo.enter(), embeddedCertificates);
+            if (certificate == null) {
+                return failure(fieldName, reason, location, contact, pdfDate, subFilter,
+                    "CMS SignerInfo does not match any embedded certificate", notes);
+            }
             signerInfo.enter(); // digestAlgorithm
             if (signerInfo.peekTag() != 0xa0) {
                 return failure(fieldName, reason, location, contact, pdfDate, subFilter,
@@ -60,12 +72,15 @@ public final class CmsVerifier {
             if (!digestMatches) {
                 notes.add("messageDigest does not match the PDF ByteRange");
             }
-            if (attributes.contentType() == null || !Arrays.equals(attributes.contentType(), Oids.DATA)) {
+            var contentTypeValid = attributes.contentType() != null && Arrays.equals(attributes.contentType(), Oids.DATA);
+            if (!contentTypeValid) {
                 notes.add("signed contentType is not id-data");
             }
+            var certHashValid = true;
             if (!attributes.hasSigningCertificateV2()) {
                 notes.add("ESS signing-certificate-v2 is missing");
             } else if (!Arrays.equals(attributes.signingCertificateHash(), Digests.sha256(certificate.getEncoded()))) {
+                certHashValid = false;
                 notes.add("signing-certificate-v2 does not match the embedded certificate");
             }
 
@@ -84,7 +99,7 @@ public final class CmsVerifier {
             return new SignatureVerification(
                 digestMatches,
                 signatureValid,
-                digestMatches && signatureValid,
+                digestMatches && signatureValid && contentTypeValid && certHashValid,
                 fieldName,
                 reason,
                 location,
@@ -112,6 +127,24 @@ public final class CmsVerifier {
         return new SignatureVerification(false, false, false, fieldName, reason, location, contact,
             pdfDate, subFilter, SignatureFieldProfiles.profileName(subFilter),
             "", "", "", "SHA-256", List.copyOf(notes));
+    }
+
+    private static X509Certificate matchSignerCertificate(DerReader sid, List<X509Certificate> certificates) {
+        if (!sid.hasMore()) {
+            return certificates.getFirst();
+        }
+        if (sid.peekTag() != 0x30) {
+            return certificates.getFirst();
+        }
+        var issuer = sid.readEncoded();
+        var serial = new BigInteger(sid.enter(0x02).remaining());
+        for (var candidate : certificates) {
+            if (Arrays.equals(candidate.getIssuerX500Principal().getEncoded(), issuer)
+                && candidate.getSerialNumber().equals(serial)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     private static X509Certificate parseCertificate(byte[] encoded) throws GeneralSecurityException {

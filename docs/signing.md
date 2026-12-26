@@ -34,7 +34,7 @@ was used, or that a qualified certificate was issued.
 Bring the module in only when you need sealing:
 
 ```kotlin
-implementation("no.beint.skaldpdf:skald-sign:1.26.3")
+implementation("no.beint.skaldpdf:skald-sign:1.26.4")
 ```
 
 Core, layout, and barcode stay free of cryptography.

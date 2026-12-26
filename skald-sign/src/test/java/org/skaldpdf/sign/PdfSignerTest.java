@@ -12,7 +12,10 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.KeyPairGenerator;
+import java.security.spec.ECGenParameterSpec;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -126,6 +129,38 @@ class PdfSignerTest {
         try (var parsed = Loader.loadPDF(signed)) {
             assertEquals(1, parsed.getNumberOfPages());
         }
+    }
+
+    @Test
+    void rejectsAppendedBytesAndUnsignedPlaceholders() {
+        var key = SigningKey.selfSigned("Nordlys Handel AS");
+        var prepared = unsignedInvoice(SignatureField.invisible("Seal"));
+        assertFalse(PdfSigner.verifySingle(prepared).valid());
+
+        var signed = PdfSigner.sealPrepared(prepared, key);
+        var appended = new ByteArrayOutputStream(signed.length + 16);
+        appended.writeBytes(signed);
+        appended.writeBytes("\n% appended\n".getBytes(StandardCharsets.US_ASCII));
+        var verification = PdfSigner.verifySingle(appended.toByteArray());
+        assertFalse(verification.valid());
+        assertFalse(verification.byteRangeIntact());
+    }
+
+    @Test
+    void signsAndVerifiesWithEcdsaAndCertificateChain() throws Exception {
+        var generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(new ECGenParameterSpec("secp256r1"));
+        var leafPair = generator.generateKeyPair();
+        var now = Instant.parse("2026-08-13T12:00:00Z");
+        var caKey = SigningKey.selfSigned("Nordlys Root CA");
+        var leafCert = org.skaldpdf.sign.internal.X509SelfSigned.create(
+            leafPair, "Nordlys EC Signer", "Nordlys AS", "NO", now.minus(1, ChronoUnit.DAYS), now.plus(365, ChronoUnit.DAYS));
+        var key = SigningKey.of(leafPair.getPrivate(), leafCert, caKey.certificate());
+
+        var signed = PdfSigner.sign(unsignedInvoice(null), key, SignatureField.invisible("EcSeal"), now);
+        var verification = PdfSigner.verifySingle(signed);
+        assertTrue(verification.valid(), String.join("; ", verification.notes()));
+        assertTrue(verification.subject().contains("Nordlys EC Signer"));
     }
 
     private static byte[] unsignedInvoice(SignatureField field) {
