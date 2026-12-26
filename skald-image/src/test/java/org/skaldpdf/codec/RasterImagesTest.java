@@ -187,6 +187,36 @@ class RasterImagesTest {
             decoded.samples());
     }
 
+    @Test
+    void rejectsGifImageDescriptorExceedingSafePixelLimitBeforeAllocating() throws IOException {
+        for (int edge : new int[]{46_000, 65_535}) {
+            var gif = new ByteArrayOutputStream();
+            gif.write("GIF89a".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            writeU16Le(gif, 1);
+            writeU16Le(gif, 1);
+            gif.write(0x87);
+            gif.write(0);
+            gif.write(0);
+            gif.write(new byte[256 * 3]);
+            gif.write(0x2c);
+            writeU16Le(gif, 0);
+            writeU16Le(gif, 0);
+            writeU16Le(gif, edge);
+            writeU16Le(gif, edge);
+            gif.write(0x00);
+            gif.write(0x08);
+            gif.write(0x02);
+            gif.write(0x00);
+            gif.write(0x01);
+            gif.write(0x00);
+            gif.write(0x3b);
+            var bytes = gif.toByteArray();
+            assertThrows(IllegalArgumentException.class, () -> RasterImages.decode(bytes), "edge=" + edge);
+        }
+        var emptyGif = new byte[]{'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0, 0, 0, 0x3b};
+        assertThrows(IllegalArgumentException.class, () -> RasterImages.decode(emptyGif));
+    }
+
     private static byte[] png(int width, int height, int bitDepth, int colorType, byte[] scanlines) throws IOException {
         var out = new ByteArrayOutputStream();
         out.write(new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a});

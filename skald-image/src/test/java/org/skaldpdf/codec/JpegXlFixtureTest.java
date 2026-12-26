@@ -72,6 +72,28 @@ class JpegXlFixtureTest {
         }
     }
 
+    @Test
+    @EnabledIf("jxlPresent")
+    void decodesOnlyFirstFrameOfAnimatedJxlAndRejectsAnimationForPdf() {
+        // Lossless 2x2 2-frame animated JXL: frame 0 = red (255,0,0), frame 1 = blue (0,0,255).
+        var animated = new byte[]{
+            (byte) 0xff, 0x0a, 0x08, 0x10, 0x41, 0x00, 0x02, (byte) 0x8a, 0x4b, 0x02,
+            0x08, 0x00, 0x2a, 0x00, 0x00, 0x2c, 0x00, 0x4b, 0x18, (byte) 0x8b, 0x15,
+            (byte) 0xc2, 0x49, 0x41, 0x4e, 0x7f, 0x00, 0x00, 0x08, 0x00, 0x2a, 0x04,
+            0x00, 0x2c, 0x00, 0x4b, 0x18, (byte) 0x8b, 0x15, (byte) 0xc2, 0x49, 0x41,
+            0x0e, 0x40, 0x7f, 0x00
+        };
+        var firstFrame = NativeImages.jpegXlDecode(animated);
+        assertEquals(2, firstFrame.width());
+        assertEquals(2, firstFrame.height());
+        assertEquals(255, firstFrame.rgb()[0] & 0xff);
+        assertEquals(0, firstFrame.rgb()[1] & 0xff);
+        assertEquals(0, firstFrame.rgb()[2] & 0xff);
+        if (NativeImages.jpegXlEncodingAvailable()) {
+            assertThrows(IllegalArgumentException.class, () -> JpegXl.decodePdf(animated));
+        }
+    }
+
     static boolean jxlPresent() {
         return NativeImages.jpegXlAvailable();
     }

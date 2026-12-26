@@ -198,10 +198,25 @@ public final class RasterImages {
 
     /**
      * ImageIO's default stream cache spools non-file sources through a temp file; keep decoding in
-     * memory. {@code ImageIO.read(ImageInputStream)} closes the stream itself.
+     * memory and validate the image reader's frame dimensions before it allocates a raster.
      */
     private static @Nullable BufferedImage readInMemory(byte[] bytes) throws IOException {
-        return ImageIO.read(new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes)));
+        try (var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
+            var readers = ImageIO.getImageReaders(stream);
+            if (!readers.hasNext()) {
+                return null;
+            }
+            var reader = readers.next();
+            try {
+                reader.setInput(stream, true, true);
+                requireSafeDimensions(reader.getWidth(0), reader.getHeight(0));
+                return reader.read(0, reader.getDefaultReadParam());
+            } catch (IndexOutOfBoundsException exception) {
+                throw new IOException("Image contains no decodable frame", exception);
+            } finally {
+                reader.dispose();
+            }
+        }
     }
 
     static BufferedImage toBufferedImage(ImageData source) {

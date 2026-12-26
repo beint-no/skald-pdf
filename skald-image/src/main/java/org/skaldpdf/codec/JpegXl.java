@@ -145,6 +145,7 @@ final class JpegXl {
                 var width = 0;
                 var height = 0;
                 var channels = 3;
+                var haveAnimation = false;
                 var sizePtr = arena.allocate(ValueLayout.JAVA_LONG);
 
                 while (true) {
@@ -162,11 +163,12 @@ final class JpegXl {
                         check((int) BASIC.invokeExact(decoder, info));
                         width = info.get(ValueLayout.JAVA_INT, 4);
                         height = info.get(ValueLayout.JAVA_INT, 8);
+                        haveAnimation = info.get(ValueLayout.JAVA_INT, 44) != 0;
                         if (pdf) {
                             channels = info.get(ValueLayout.JAVA_INT, 52);
                             if ((long) width * height > 20_000_000L || info.get(ValueLayout.JAVA_INT, 48) != 1
                                 || info.get(ValueLayout.JAVA_INT, 12) != 8 || info.get(ValueLayout.JAVA_INT, 16) != 0
-                                || info.get(ValueLayout.JAVA_INT, 44) != 0 || info.get(ValueLayout.JAVA_INT, 56) != 0
+                                || haveAnimation || info.get(ValueLayout.JAVA_INT, 56) != 0
                                 || channels != 1 && channels != 3) {
                                 throw new IllegalArgumentException("Experimental PDF JPEG XL requires static opaque RGB8/Gray8");
                             }
@@ -188,8 +190,14 @@ final class JpegXl {
                         if (size < expected) {
                             throw new IllegalStateException("JPEG XL output buffer is smaller than RGB");
                         }
-                        pixels = arena.allocate(size);
+                        if (pixels == null) {
+                            pixels = arena.allocate(size);
+                        } else if (size > pixels.byteSize()) {
+                            throw new IllegalStateException("JPEG XL output buffer grew across frames");
+                        }
                         check((int) SET_BUFFER.invokeExact(decoder, format, pixels, size));
+                    } else if (status == FULL_IMAGE && !pdf && haveAnimation) {
+                        break;
                     }
                 }
                 if (pixels == null || width < 1 || height < 1) {

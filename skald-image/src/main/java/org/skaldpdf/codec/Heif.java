@@ -33,6 +33,7 @@ final class Heif {
     private static final MethodHandle HANDLE_RELEASE;
     private static final MethodHandle DECODE;
     private static final MethodHandle PLANE;
+    private static final MethodHandle IMAGE_WIDTH;
     private static final MethodHandle IMAGE_HEIGHT;
     private static final MethodHandle IMAGE_RELEASE;
     static final boolean AVAILABLE;
@@ -41,7 +42,7 @@ final class Heif {
         var lookup = NativeLibraries.heif();
         if (lookup.isEmpty()) {
             ALLOC = FREE = READ = PRIMARY = HANDLE_WIDTH = HANDLE_HEIGHT = HANDLE_RELEASE =
-                DECODE = PLANE = IMAGE_HEIGHT = IMAGE_RELEASE = null;
+                DECODE = PLANE = IMAGE_WIDTH = IMAGE_HEIGHT = IMAGE_RELEASE = null;
             AVAILABLE = false;
         } else {
             var lib = lookup.get();
@@ -64,6 +65,8 @@ final class Heif {
             PLANE = downcall(lib, "heif_image_get_plane_readonly",
                 FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
                     ValueLayout.ADDRESS));
+            IMAGE_WIDTH = downcall(lib, "heif_image_get_width",
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
             IMAGE_HEIGHT = downcall(lib, "heif_image_get_height",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
             IMAGE_RELEASE = downcall(lib, "heif_image_release", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
@@ -92,12 +95,12 @@ final class Heif {
                 check(READ.invoke(arena, context, data, (long) heif.length, MemorySegment.NULL));
                 check(PRIMARY.invoke(arena, context, handlePtr));
                 var handle = handlePtr.get(ValueLayout.ADDRESS, 0);
-                var width = (int) HANDLE_WIDTH.invokeExact(handle);
-                var height = (int) HANDLE_HEIGHT.invokeExact(handle);
-                if (width < 1 || height < 1) {
+                var handleWidth = (int) HANDLE_WIDTH.invokeExact(handle);
+                var handleHeight = (int) HANDLE_HEIGHT.invokeExact(handle);
+                if (handleWidth < 1 || handleHeight < 1) {
                     throw new IllegalStateException("HEIF image has no dimensions");
                 }
-                if ((long) width * height > 100_000_000L) {
+                if ((long) handleWidth * handleHeight > 100_000_000L) {
                     throw new IllegalArgumentException("HEIF image exceeds the safe pixel limit");
                 }
                 check(DECODE.invoke(arena, handle, imagePtr, COLORSPACE_RGB, CHROMA_INTERLEAVED_RGB,
@@ -108,9 +111,20 @@ final class Heif {
                 if (plane.equals(MemorySegment.NULL)) {
                     throw new IllegalStateException("HEIF interleaved plane is missing");
                 }
+                var width = (int) IMAGE_WIDTH.invokeExact(image, CHANNEL_INTERLEAVED);
+                var height = (int) IMAGE_HEIGHT.invokeExact(image, CHANNEL_INTERLEAVED);
+                if (width < 1 || height < 1) {
+                    throw new IllegalStateException("HEIF decoded plane has no dimensions");
+                }
+                if ((long) width * height > 100_000_000L) {
+                    throw new IllegalArgumentException("HEIF image exceeds the safe pixel limit");
+                }
                 var stride = stridePtr.get(ValueLayout.JAVA_INT, 0);
-                var rows = (int) IMAGE_HEIGHT.invokeExact(image, CHANNEL_INTERLEAVED);
-                var rgb = packedRgb(plane.reinterpret((long) stride * Math.max(rows, height)), width, height, stride);
+                var rowBytes = Math.multiplyExact(width, 3);
+                if (stride < rowBytes) {
+                    throw new IllegalStateException("HEIF interleaved stride is smaller than a pixel row");
+                }
+                var rgb = packedRgb(plane.reinterpret((long) stride * height), width, height, stride);
                 return new Raster(width, height, rgb);
             } finally {
                 var image = imagePtr.get(ValueLayout.ADDRESS, 0);
