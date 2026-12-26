@@ -27,12 +27,16 @@ import java.util.Set;
  */
 final class ImagePlacements {
     private static final int MAX_FORM_DEPTH = 16;
+    private static final int MAX_FORM_INVOCATIONS_PER_PAGE = 10_000;
 
     private final NativePdfParser parser;
     /** Largest points per image pixel along either axis, over every placement. */
     private final Map<CosStream, Double> pointsPerPixel = new IdentityHashMap<>();
     private final Set<CosStream> unknown = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<CosDictionary> inspectedResources = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<CosDictionary> unknownResources = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<CosStream, byte[]> decodedForms = new IdentityHashMap<>();
+    private int pageFormInvocations;
 
     private ImagePlacements(NativePdfParser parser) {
         this.parser = parser;
@@ -59,6 +63,7 @@ final class ImagePlacements {
     }
 
     private void page(ImportedPage page) {
+        pageFormInvocations = 0;
         var resources = dictionaryOrNull(page.dictionary().get("Resources"));
         try {
             var userUnit = page.dictionary().get("UserUnit") == null ? 1 : number(page.dictionary().get("UserUnit"));
@@ -71,7 +76,7 @@ final class ImagePlacements {
             }
         } catch (RuntimeException unfollowable) {
             if (resources != null) {
-                markReachableUnknown(resources, Collections.newSetFromMap(new IdentityHashMap<>()));
+                markReachableUnknown(resources);
             }
         }
         var annotations = resolve(page.dictionary().get("Annots"));
@@ -133,13 +138,14 @@ final class ImagePlacements {
         if (subtype instanceof CosName image && image.value().equals("Image")) {
             record(stream, ctm);
         } else if (subtype instanceof CosName form && form.value().equals("Form")) {
-            if (depth >= MAX_FORM_DEPTH || !forms.add(stream)) {
+            if (depth >= MAX_FORM_DEPTH || ++pageFormInvocations > MAX_FORM_INVOCATIONS_PER_PAGE || !forms.add(stream)) {
                 throw new IllegalArgumentException("Form nesting is too deep or cyclic");
             }
             var formMatrix = stream.dictionary().get("Matrix") == null
                 ? new double[] {1, 0, 0, 1, 0, 0} : matrix(resolve(stream.dictionary().get("Matrix")));
             var formResources = dictionaryOrNull(stream.dictionary().get("Resources"));
-            walk(parser.decodedStream(stream, "Form XObject"), formResources == null ? resources : formResources,
+            var formBytes = decodedForms.computeIfAbsent(stream, target -> parser.decodedStream(target, "Form XObject"));
+            walk(formBytes, formResources == null ? resources : formResources,
                 multiply(formMatrix, ctm), depth + 1, forms);
             forms.remove(stream);
         }
@@ -159,7 +165,7 @@ final class ImagePlacements {
     private void inspectIndirectUses(CosDictionary resources) {
         if (inspectedResources.add(resources)) {
             for (var nested : indirectResources(resources)) {
-                markReachableUnknown(nested, Collections.newSetFromMap(new IdentityHashMap<>()));
+                markReachableUnknown(nested);
             }
         }
     }
@@ -189,42 +195,60 @@ final class ImagePlacements {
         return result;
     }
 
-    private void markAppearanceUnknown(CosValue appearance) {
-        if (appearance instanceof CosStream stream) {
-            var resources = dictionaryOrNull(stream.dictionary().get("Resources"));
-            if (resources != null) {
-                markReachableUnknown(resources, Collections.newSetFromMap(new IdentityHashMap<>()));
-            }
-        } else if (appearance instanceof CosDictionary states) {
-            for (var state : states.values().values()) {
-                markAppearanceUnknown(resolve(state));
-            }
-        }
-    }
-
-    private void markReachableUnknown(CosDictionary resources, Set<CosDictionary> visited) {
-        if (!visited.add(resources)) {
+    private void markAppearanceUnknown(CosValue initialAppearance) {
+        if (initialAppearance == null) {
             return;
         }
-        var xobjects = dictionaryOrNull(resources.get("XObject"));
-        if (xobjects != null) {
-            for (var value : xobjects.values().values()) {
-                if (!(resolve(value) instanceof CosStream stream)) {
-                    continue;
+        var pending = new ArrayDeque<CosValue>();
+        var visitedStates = Collections.newSetFromMap(new IdentityHashMap<CosDictionary, Boolean>());
+        pending.addLast(initialAppearance);
+        while (!pending.isEmpty()) {
+            var appearance = pending.removeLast();
+            if (appearance instanceof CosStream stream) {
+                var resources = dictionaryOrNull(stream.dictionary().get("Resources"));
+                if (resources != null) {
+                    markReachableUnknown(resources);
                 }
-                var subtype = resolve(stream.dictionary().get("Subtype"));
-                if (subtype instanceof CosName name && name.value().equals("Image")) {
-                    unknown.add(stream);
-                } else {
-                    var nested = dictionaryOrNull(stream.dictionary().get("Resources"));
-                    if (nested != null) {
-                        markReachableUnknown(nested, visited);
+            } else if (appearance instanceof CosDictionary states && visitedStates.add(states)) {
+                for (var state : states.values().values()) {
+                    var resolved = resolve(state);
+                    if (resolved != null) {
+                        pending.addLast(resolved);
                     }
                 }
             }
         }
-        for (var nested : indirectResources(resources)) {
-            markReachableUnknown(nested, visited);
+    }
+
+    private void markReachableUnknown(CosDictionary initialResources) {
+        var pending = new ArrayDeque<CosDictionary>();
+        if (unknownResources.add(initialResources)) {
+            pending.addLast(initialResources);
+        }
+        while (!pending.isEmpty()) {
+            var resources = pending.removeLast();
+            var xobjects = dictionaryOrNull(resources.get("XObject"));
+            if (xobjects != null) {
+                for (var value : xobjects.values().values()) {
+                    if (!(resolve(value) instanceof CosStream stream)) {
+                        continue;
+                    }
+                    var subtype = resolve(stream.dictionary().get("Subtype"));
+                    if (subtype instanceof CosName name && name.value().equals("Image")) {
+                        unknown.add(stream);
+                    } else {
+                        var nested = dictionaryOrNull(stream.dictionary().get("Resources"));
+                        if (nested != null && unknownResources.add(nested)) {
+                            pending.addLast(nested);
+                        }
+                    }
+                }
+            }
+            for (var nested : indirectResources(resources)) {
+                if (unknownResources.add(nested)) {
+                    pending.addLast(nested);
+                }
+            }
         }
     }
 
