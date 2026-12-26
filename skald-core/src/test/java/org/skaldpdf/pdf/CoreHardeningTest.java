@@ -370,6 +370,339 @@ class CoreHardeningTest {
         assertThrows(IllegalArgumentException.class, () -> new PdfExtGState().setFillOpacity(Float.POSITIVE_INFINITY));
     }
 
+    @Test
+    void doesNotResurrectObjectsFreedInLaterClassicOrStreamXrefRevisions() {
+        var base = pdfWithNoteObject();
+        var baseXref = base.indexOf("xref\n");
+
+        // Classic incremental update frees object 4 -> 4 0 R must resolve to CosNull, not (old)
+        var classicFreed = new StringBuilder(base);
+        var classicXref = classicFreed.length();
+        classicFreed.append("xref\n4 1\n0000000000 00001 f \ntrailer\n<< /Size 5 /Root 1 0 R /Prev ")
+            .append(baseXref).append(" >>\nstartxref\n").append(classicXref).append("\n%%EOF\n");
+        var classicParser = new NativePdfParser(classicFreed.toString().getBytes(StandardCharsets.US_ASCII));
+        assertEquals(new CosValue.CosNull(), classicParser.resolve(new CosValue.CosReference(4, 0)));
+
+        // XRef stream incremental update frees object 4 (type 0) -> 4 0 R must resolve to CosNull
+        var streamFreed = new ByteArrayOutputStream();
+        streamFreed.writeBytes(base.getBytes(StandardCharsets.US_ASCII));
+        var xrefStreamOffset = streamFreed.size();
+        streamFreed.writeBytes(("5 0 obj\n<< /Type /XRef /Size 6 /Root 1 0 R /Prev " + baseXref
+            + " /W [1 2 1] /Index [4 1] /Length 4 >>\nstream\n").getBytes(StandardCharsets.US_ASCII));
+        streamFreed.writeBytes(new byte[] {0, 0, 0, 1});
+        streamFreed.writeBytes(("\nendstream\nendobj\nstartxref\n" + xrefStreamOffset + "\n%%EOF\n")
+            .getBytes(StandardCharsets.US_ASCII));
+        var streamParser = new NativePdfParser(streamFreed.toByteArray());
+        assertEquals(new CosValue.CosNull(), streamParser.resolve(new CosValue.CosReference(4, 0)));
+    }
+
+    @Test
+    void returnsNullForStaleGenerationReferencesAndAllowsHybridXrefStreamToUnhideFreeEntries() {
+        var base = pdfWithNoteObject();
+        var baseXref = base.indexOf("xref\n");
+
+        // Reusing object 4 at generation 1: stale 4 0 R -> CosNull, active 4 1 R -> (reused)
+        var reused = new StringBuilder(base);
+        var reusedObjOffset = reused.length();
+        reused.append("4 1 obj\n(reused)\nendobj\n");
+        var reusedXref = reused.length();
+        reused.append("xref\n4 1\n").append(String.format("%010d 00001 n \n", reusedObjOffset))
+            .append("trailer\n<< /Size 5 /Root 1 0 R /Prev ").append(baseXref)
+            .append(" >>\nstartxref\n").append(reusedXref).append("\n%%EOF\n");
+        var reusedParser = new NativePdfParser(reused.toString().getBytes(StandardCharsets.US_ASCII));
+        assertEquals(new CosValue.CosNull(), reusedParser.resolve(new CosValue.CosReference(4, 0)));
+        var active = (CosValue.CosString) reusedParser.resolve(new CosValue.CosReference(4, 1));
+        assertEquals("reused", new String(active.bytes(), StandardCharsets.US_ASCII));
+
+        // Hybrid PDF: classic xref marks object 4 as free to hide it, while /XRefStm defines object 4 as compressed
+        var hybrid = new ByteArrayOutputStream();
+        hybrid.writeBytes("%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII));
+        var hOffsets = new int[7];
+        hOffsets[1] = hybrid.size();
+        hybrid.writeBytes("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Note 4 0 R >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        hOffsets[2] = hybrid.size();
+        hybrid.writeBytes("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        hOffsets[3] = hybrid.size();
+        hybrid.writeBytes("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        hOffsets[5] = hybrid.size();
+        var objStmData = "4 0 (hidden)";
+        hybrid.writeBytes(("5 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Length " + objStmData.length()
+            + " >>\nstream\n" + objStmData + "\nendstream\nendobj\n").getBytes(StandardCharsets.US_ASCII));
+        hOffsets[6] = hybrid.size();
+        hybrid.writeBytes("6 0 obj\n<< /Type /XRef /Size 7 /W [1 2 1] /Index [4 1] /Length 4 >>\nstream\n"
+            .getBytes(StandardCharsets.US_ASCII));
+        hybrid.writeBytes(new byte[] {2, 0, 5, 0});
+        hybrid.writeBytes("\nendstream\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        var hybridXref = hybrid.size();
+        hybrid.writeBytes(("xref\n0 6\n0000000000 65535 f \n"
+            + String.format("%010d 00000 n \n", hOffsets[1])
+            + String.format("%010d 00000 n \n", hOffsets[2])
+            + String.format("%010d 00000 n \n", hOffsets[3])
+            + "0000000000 65535 f \n"
+            + String.format("%010d 00000 n \n", hOffsets[5])
+            + "trailer\n<< /Size 7 /Root 1 0 R /XRefStm " + hOffsets[6] + " >>\nstartxref\n"
+            + hybridXref + "\n%%EOF\n").getBytes(StandardCharsets.US_ASCII));
+        var hybridParser = new NativePdfParser(hybrid.toByteArray());
+        var hidden = (CosValue.CosString) hybridParser.resolve(new CosValue.CosReference(4, 0));
+        assertEquals("hidden", new String(hidden.bytes(), StandardCharsets.US_ASCII));
+    }
+
+    @Test
+    void selectsExactIndexAndDoesNotResurrectUnindexedObjectsInObjectStreams() {
+        // Object stream 4 holds: index 0 -> obj 5 = (stale), index 1 -> obj 5 = (active), index 2 -> obj 6 = (unindexed)
+        // XRef stream points obj 5 to (4, 1) and does not index obj 6.
+        var body = "5 0 5 8 6 17 (stale) (active) (unindexed)";
+        var first = "5 0 5 8 6 17 ".length();
+        var out = new ByteArrayOutputStream();
+        out.writeBytes("%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII));
+        var o1 = out.size();
+        out.writeBytes("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        var o2 = out.size();
+        out.writeBytes("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        var o3 = out.size();
+        out.writeBytes("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        var o4 = out.size();
+        out.writeBytes(("4 0 obj\n<< /Type /ObjStm /N 3 /First " + first + " /Length " + body.length()
+            + " >>\nstream\n" + body + "\nendstream\nendobj\n").getBytes(StandardCharsets.US_ASCII));
+        var o7 = out.size();
+        out.writeBytes("7 0 obj\n<< /Type /XRef /Size 8 /Root 1 0 R /W [1 2 1] /Index [1 5] /Length 20 >>\nstream\n"
+            .getBytes(StandardCharsets.US_ASCII));
+        out.writeBytes(new byte[] {
+            1, (byte) (o1 >> 8), (byte) o1, 0,
+            1, (byte) (o2 >> 8), (byte) o2, 0,
+            1, (byte) (o3 >> 8), (byte) o3, 0,
+            1, (byte) (o4 >> 8), (byte) o4, 0,
+            2, 0, 4, 1
+        });
+        out.writeBytes(("\nendstream\nendobj\nstartxref\n" + o7 + "\n%%EOF\n").getBytes(StandardCharsets.US_ASCII));
+
+        var parser = new NativePdfParser(out.toByteArray());
+        var active = (CosValue.CosString) parser.resolve(new CosValue.CosReference(5, 0));
+        assertEquals("active", new String(active.bytes(), StandardCharsets.US_ASCII));
+        assertEquals(new CosValue.CosNull(), parser.resolve(new CosValue.CosReference(6, 0)));
+    }
+
+    @Test
+    void preservesTrailingLineFeedByteInStreamLengthRecovery() {
+        var out = new ByteArrayOutputStream();
+        out.writeBytes("%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII));
+        var o1 = out.size();
+        out.writeBytes("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        var o2 = out.size();
+        out.writeBytes("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 10 R] >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        var o3 = out.size();
+        out.writeBytes("3 10 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        out.writeBytes("4 0 obj\n16\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        var o5 = out.size();
+        out.writeBytes("5 0 obj\n<< /Type /XRef /Size 6 /Root 1 0 R /W [1 2 1] /Index [0 4] /Length 4 0 R >>\nstream\n"
+            .getBytes(StandardCharsets.US_ASCII));
+        // Object 3 has generation 0x0A so the stream payload ends in byte 0x0A, followed by EOL '\n' + endstream
+        out.writeBytes(new byte[] {
+            0, 0, 0, (byte) 0xff,
+            1, (byte) (o1 >> 8), (byte) o1, 0,
+            1, (byte) (o2 >> 8), (byte) o2, 0,
+            1, (byte) (o3 >> 8), (byte) o3, 0x0a
+        });
+        out.writeBytes(("\nendstream\nendobj\nstartxref\n" + o5 + "\n%%EOF\n").getBytes(StandardCharsets.US_ASCII));
+        var parser = new NativePdfParser(out.toByteArray());
+        assertEquals(1, parser.pages().size());
+    }
+
+    @Test
+    void rejectsCyclicIndirectStreamLength() {
+        var cyclic = new StringBuilder("%PDF-1.7\n");
+        var co = new int[5];
+        co[1] = cyclic.length();
+        cyclic.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        co[2] = cyclic.length();
+        cyclic.append("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+        co[3] = cyclic.length();
+        cyclic.append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>\nendobj\n");
+        co[4] = cyclic.length();
+        cyclic.append("4 0 obj\n<< /Length 4 0 R >>\nstream\nq Q\nendstream\nendobj\n");
+        var cxref = cyclic.length();
+        cyclic.append("xref\n0 5\n0000000000 65535 f \n");
+        for (int i = 1; i <= 4; i++) {
+            cyclic.append(String.format("%010d 00000 n \n", co[i]));
+        }
+        cyclic.append("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n").append(cxref).append("\n%%EOF\n");
+        var cyclicParser = new NativePdfParser(cyclic.toString().getBytes(StandardCharsets.US_ASCII));
+        assertThrows(IllegalArgumentException.class, () -> cyclicParser.contentBytes(cyclicParser.pages().getFirst()));
+    }
+
+    @Test
+    void normalizesUnescapedCarriageReturnsInLiteralStrings() {
+        var pdf = new StringBuilder("%PDF-1.7\n");
+        var offsets = new int[5];
+        offsets[1] = pdf.length();
+        pdf.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Strings 4 0 R >>\nendobj\n");
+        offsets[2] = pdf.length();
+        pdf.append("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+        offsets[3] = pdf.length();
+        pdf.append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n");
+        offsets[4] = pdf.length();
+        pdf.append("4 0 obj\n[(a\r\nb) (a\rb) (a\\r\nb)]\nendobj\n");
+        var xref = pdf.length();
+        pdf.append("xref\n0 5\n0000000000 65535 f \n");
+        for (int i = 1; i <= 4; i++) {
+            pdf.append(String.format("%010d 00000 n \n", offsets[i]));
+        }
+        pdf.append("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n").append(xref).append("\n%%EOF\n");
+        var parser = new NativePdfParser(pdf.toString().getBytes(StandardCharsets.ISO_8859_1));
+        var array = (CosValue.CosArray) parser.resolve(new CosValue.CosReference(4, 0));
+        assertEquals("a\nb", new String(((CosValue.CosString) array.values().get(0)).bytes(), StandardCharsets.ISO_8859_1));
+        assertEquals("a\nb", new String(((CosValue.CosString) array.values().get(1)).bytes(), StandardCharsets.ISO_8859_1));
+        assertEquals("a\r\nb", new String(((CosValue.CosString) array.values().get(2)).bytes(), StandardCharsets.ISO_8859_1));
+    }
+
+    @Test
+    void boundsDecodedTotalOfMultiStreamPageContents() throws Exception {
+        var rawBlock = new byte[512 * 1024];
+        var flateOut = new ByteArrayOutputStream();
+        try (var def = new java.util.zip.DeflaterOutputStream(flateOut)) {
+            def.write(rawBlock);
+        }
+        var compressed = flateOut.toByteArray();
+        var refs = "4 0 R ".repeat(260); // 260 * 512 KiB = 130 MiB > 128 MiB limit
+        var multiOut = new ByteArrayOutputStream();
+        multiOut.writeBytes("%PDF-1.7\n".getBytes(StandardCharsets.US_ASCII));
+        var mo = new int[5];
+        mo[1] = multiOut.size();
+        multiOut.writeBytes("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        mo[2] = multiOut.size();
+        multiOut.writeBytes("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        mo[3] = multiOut.size();
+        multiOut.writeBytes(("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents ["
+            + refs + "] >>\nendobj\n").getBytes(StandardCharsets.US_ASCII));
+        mo[4] = multiOut.size();
+        multiOut.writeBytes(("4 0 obj\n<< /Filter /FlateDecode /Length " + compressed.length + " >>\nstream\n")
+            .getBytes(StandardCharsets.US_ASCII));
+        multiOut.writeBytes(compressed);
+        multiOut.writeBytes("\nendstream\nendobj\n".getBytes(StandardCharsets.US_ASCII));
+        var mxref = multiOut.size();
+        multiOut.writeBytes("xref\n0 5\n0000000000 65535 f \n".getBytes(StandardCharsets.US_ASCII));
+        for (int i = 1; i <= 4; i++) {
+            multiOut.writeBytes(String.format("%010d 00000 n \n", mo[i]).getBytes(StandardCharsets.US_ASCII));
+        }
+        multiOut.writeBytes(("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n" + mxref + "\n%%EOF\n")
+            .getBytes(StandardCharsets.US_ASCII));
+        var multiParser = new NativePdfParser(multiOut.toByteArray());
+        assertThrows(IllegalArgumentException.class, () -> multiParser.contentBytes(multiParser.pages().getFirst()));
+    }
+
+    @Test
+    void boundsDeepFormXObjectNestingWithoutStackOverflow() {
+        var deepForms = 500;
+        var deep = new StringBuilder("%PDF-1.7\n");
+        var doff = new StringBuilder();
+        for (int number = 1; number <= deepForms + 3; number++) {
+            doff.append(String.format("%010d 00000 n \n", deep.length()));
+            deep.append(number).append(" 0 obj\n").append(switch (number) {
+                case 1 -> "<< /Type /Catalog /Pages 2 0 R >>";
+                case 2 -> "<< /Type /Pages /Count 1 /Kids [3 0 R] >>";
+                case 3 -> "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << /XObject << /F 4 0 R >> >> >>";
+                default -> "<< /Subtype /Form /BBox [0 0 1 1] /Resources << "
+                    + (number < deepForms + 3 ? "/XObject << /F " + (number + 1) + " 0 R >>" : "")
+                    + " >> /Length 0 >>\nstream\n\nendstream";
+            }).append("\nendobj\n");
+        }
+        var dxref = deep.length();
+        deep.append("xref\n1 ").append(deepForms + 3).append('\n').append(doff)
+            .append("trailer\n<< /Size ").append(deepForms + 4).append(" /Root 1 0 R >>\nstartxref\n")
+            .append(dxref).append("\n%%EOF\n");
+        try (var doc = new PdfDocument(new PdfReader(deep.toString().getBytes(StandardCharsets.US_ASCII)))) {
+            assertThrows(IllegalArgumentException.class, doc::importedImages);
+        }
+    }
+
+    @Test
+    void boundsExponentialFormXObjectDagsAndCyclicAnnotationAppearances() {
+        // 10-level Form DAG with branching factor 3 (3^10 = 59,049 > 10,000 cap) plus cyclic annotation /AP
+        var levels = 10;
+        var dag = new StringBuilder("%PDF-1.7\n");
+        var dagOffsets = new ArrayList<Integer>();
+        var dagObjects = new ArrayList<String>();
+        dagObjects.add("<< /Type /Catalog /Pages 2 0 R >>");
+        dagObjects.add("<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+        var imageObjNum = 5 + levels;
+        var annotObjNum = imageObjNum + 1;
+        var cyclicApObjNum = imageObjNum + 2;
+        dagObjects.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /F 5 0 R >> >>"
+            + " /Contents 4 0 R /Annots [" + annotObjNum + " 0 R] >>");
+        dagObjects.add("<< /Length 18 >>\nstream\n/F Do /F Do /F Do \nendstream");
+        for (int i = 0; i < levels - 1; i++) {
+            var next = 6 + i;
+            dagObjects.add("<< /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /F " + next
+                + " 0 R >> >> /Length 18 >>\nstream\n/F Do /F Do /F Do \nendstream");
+        }
+        var drawImage = "10 0 0 10 0 0 cm /Im Do";
+        dagObjects.add("<< /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Im " + imageObjNum
+            + " 0 R >> >> /Length " + drawImage.length() + " >>\nstream\n" + drawImage + "\nendstream");
+        dagObjects.add("<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 100 >>\nstream\n"
+            + "A".repeat(100) + "\nendstream");
+        dagObjects.add("<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP << /N " + cyclicApObjNum + " 0 R >> >>");
+        dagObjects.add("<< /State " + cyclicApObjNum + " 0 R >>");
+        for (int i = 0; i < dagObjects.size(); i++) {
+            dagOffsets.add(dag.length());
+            dag.append(i + 1).append(" 0 obj\n").append(dagObjects.get(i)).append("\nendobj\n");
+        }
+        var dagXref = dag.length();
+        dag.append("xref\n1 ").append(dagObjects.size()).append('\n');
+        dagOffsets.forEach(o -> dag.append(String.format("%010d 00000 n \n", o)));
+        dag.append("trailer\n<< /Size ").append(dagObjects.size() + 1).append(" /Root 1 0 R >>\nstartxref\n")
+            .append(dagXref).append("\n%%EOF\n");
+        var bytes = dag.toString().getBytes(StandardCharsets.US_ASCII);
+        try (var doc = new PdfDocument(new PdfReader(bytes))) {
+            var image = doc.importedImages().getFirst();
+            assertTrue(image.placedPixelsPerInch().isEmpty());
+        }
+        var parser = new NativePdfParser(bytes);
+        assertTrue(parser.fontUsage().glyphsByProgram().isEmpty());
+    }
+
+    @Test
+    void excludesExternalImageStreamsFromSafeRecompression() {
+        var ext = new StringBuilder("%PDF-1.7\n");
+        var eo = new int[5];
+        eo[1] = ext.length();
+        ext.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        eo[2] = ext.length();
+        ext.append("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+        eo[3] = ext.length();
+        ext.append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 4 0 R >> >> >>\nendobj\n");
+        eo[4] = ext.length();
+        ext.append("4 0 obj\n<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /F (external.dat) /Length 0 >>\nstream\n\nendstream\nendobj\n");
+        var exref = ext.length();
+        ext.append("xref\n0 5\n0000000000 65535 f \n");
+        for (int i = 1; i <= 4; i++) {
+            ext.append(String.format("%010d 00000 n \n", eo[i]));
+        }
+        ext.append("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n").append(exref).append("\n%%EOF\n");
+        try (var doc = new PdfDocument(new PdfReader(ext.toString().getBytes(StandardCharsets.US_ASCII)))) {
+            assertFalse(doc.importedImages().getFirst().safeToRecompress());
+        }
+    }
+
+    private static String pdfWithNoteObject() {
+        var base = new StringBuilder("%PDF-1.7\n");
+        var offsets = new int[5];
+        offsets[1] = base.length();
+        base.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Note 4 0 R >>\nendobj\n");
+        offsets[2] = base.length();
+        base.append("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+        offsets[3] = base.length();
+        base.append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n");
+        offsets[4] = base.length();
+        base.append("4 0 obj\n(old)\nendobj\n");
+        var baseXref = base.length();
+        base.append("xref\n0 5\n0000000000 65535 f \n");
+        for (int i = 1; i <= 4; i++) {
+            base.append(String.format("%010d 00000 n \n", offsets[i]));
+        }
+        base.append("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n").append(baseXref).append("\n%%EOF\n");
+        return base.toString();
+    }
+
     private static byte[] minimalPdf(int rotate, String mediaBox, String cropBox) {
         var out = new StringBuilder();
         out.append("%PDF-1.7\n");

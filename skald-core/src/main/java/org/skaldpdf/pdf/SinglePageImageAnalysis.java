@@ -87,7 +87,7 @@ final class SinglePageImageAnalysis {
             return Optional.empty();
         }
 
-        var mediaBox = page.pageSize();
+        var mediaBox = parser.rectangle(pageDict.get("MediaBox"), "MediaBox");
         var cropBox = page.cropBox();
         var pageClip = new Box(
             Math.max(mediaBox.getLeft(), cropBox.getLeft()) * userUnit,

@@ -22,10 +22,8 @@ public final class PdfText {
     private static final Pattern CODE_SPACE = Pattern.compile(
         "begincodespacerange\\s*<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>", Pattern.DOTALL);
     private static final Pattern HEX_PAIR = Pattern.compile("<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>");
-    private static final Pattern RANGE_DEST = Pattern.compile(
-        "<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>");
-    private static final Pattern RANGE_ARRAY = Pattern.compile(
-        "<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>\\s*\\[(.*?)]", Pattern.DOTALL);
+    private static final Pattern BFRANGE_ENTRY = Pattern.compile(
+        "<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>\\s*(?:\\[(.*?)]|<([0-9A-Fa-f]+)>)", Pattern.DOTALL);
     private static final Pattern HEX_TOKEN = Pattern.compile("<([0-9A-Fa-f]+)>");
     private static final Pattern HORIZONTAL_CONTROLS = Pattern.compile("[\\t\\x0b\\f]+");
     private static final Pattern PADDED_NEWLINE = Pattern.compile(" *\\n *");
@@ -242,27 +240,31 @@ public final class PdfText {
                 }
             });
             extractBlocks(text, "beginbfrange", "endbfrange").forEach(block -> {
-                var array = RANGE_ARRAY.matcher(block);
-                while (array.find()) {
-                    var start = parseHex(array.group(1));
-                    var dests = HEX_TOKEN.matcher(array.group(3));
-                    var offset = 0;
-                    while (dests.find()) {
-                        mapped.put(start + offset, utf16(dests.group(1)));
-                        offset++;
-                    }
-                }
-                var dest = RANGE_DEST.matcher(block);
-                while (dest.find()) {
-                    if (block.indexOf('[', dest.start()) >= 0 && block.indexOf('[', dest.start()) < dest.end()) {
+                var entry = BFRANGE_ENTRY.matcher(block);
+                while (entry.find()) {
+                    var start = parseHex(entry.group(1));
+                    var end = parseHex(entry.group(2));
+                    var count = Integer.toUnsignedLong(end) - Integer.toUnsignedLong(start);
+                    if (count < 0 || count > 0xffffL) {
                         continue;
                     }
-                    var start = parseHex(dest.group(1));
-                    var end = parseHex(dest.group(2));
-                    var first = utf16(dest.group(3));
-                    var seed = first.isEmpty() ? 0 : first.codePointAt(0);
-                    for (int cid = start; cid <= end; cid++) {
-                        mapped.put(cid, new String(Character.toChars(seed + (cid - start))));
+                    var destinations = entry.group(3);
+                    if (destinations != null) {
+                        var dests = HEX_TOKEN.matcher(destinations);
+                        var offset = 0;
+                        while (dests.find() && offset <= count) {
+                            mapped.put(start + offset, utf16(dests.group(1)));
+                            offset++;
+                        }
+                    } else {
+                        var first = utf16(entry.group(4));
+                        var seed = first.isEmpty() ? 0 : first.codePointAt(0);
+                        if (seed + count > Character.MAX_CODE_POINT) {
+                            continue;
+                        }
+                        for (int offset = 0; offset <= count; offset++) {
+                            mapped.put(start + offset, new String(Character.toChars(seed + offset)));
+                        }
                     }
                 }
             });

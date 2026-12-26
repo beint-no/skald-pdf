@@ -65,6 +65,8 @@ final class NativePdfParser {
     private final Set<CosReference> resolving = new HashSet<>();
     private CosReference root;
     private CosDictionary trailer;
+    private @Nullable CosValue encryptEntry;
+    private @Nullable CosValue idEntry;
     private boolean encrypted;
     private @Nullable StandardDecryption decryption;
     private boolean hasPreviousRevision;
@@ -96,8 +98,8 @@ final class NativePdfParser {
         startXref = intExact(findStartXref(), "startxref offset");
         readCrossReferences(startXref);
         if (encrypted) {
-            var encrypt = dictionary(resolve(trailer.get("Encrypt")), "trailer Encrypt");
-            var id = resolve(trailer.get("ID")) instanceof CosArray ids && !ids.values().isEmpty()
+            var encrypt = dictionary(resolve(encryptEntry), "trailer Encrypt");
+            var id = resolve(idEntry) instanceof CosArray ids && !ids.values().isEmpty()
                 && resolve(ids.values().getFirst()) instanceof CosString first ? first.bytes() : new byte[0];
             decryption = StandardDecryption.withoutPassword(encrypt, id, this::resolve);
         }
@@ -379,12 +381,13 @@ final class NativePdfParser {
         }
         var result = new ArrayList<EmbeddedImage>();
         imageXObjects(resourcesValue, pageNumber, "", result,
-            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()), 0);
         return List.copyOf(result);
     }
 
     private void imageXObjects(CosValue resourcesValue, int pageNumber, String path,
-                               List<EmbeddedImage> result, Set<CosStream> visitedForms) {
+                               List<EmbeddedImage> result, Set<CosStream> visitedForms, int depth) {
+        require(depth <= MAXIMUM_DEPTH, "Form XObject nesting is too deep");
         var resources = dictionary(resolve(resourcesValue), "page Resources");
         var xobjects = resources.get("XObject");
         if (xobjects == null) {
@@ -406,7 +409,7 @@ final class NativePdfParser {
             } else if (name.value().equals("Form") && visitedForms.add(stream)) {
                 var nestedResources = stream.dictionary().get("Resources");
                 if (nestedResources != null) {
-                    imageXObjects(nestedResources, pageNumber, resourceName, result, visitedForms);
+                    imageXObjects(nestedResources, pageNumber, resourceName, result, visitedForms, depth + 1);
                 }
             }
         }
@@ -418,16 +421,21 @@ final class NativePdfParser {
             return decoded(stream, "page contents");
         }
         if (contents instanceof CosArray array) {
+            if (array.values().size() == 1 && resolve(array.values().getFirst()) instanceof CosStream single) {
+                return decoded(single, "page contents");
+            }
             var output = new ByteArrayOutputStream();
             for (var item : array.values()) {
                 var resolved = resolve(item);
                 if (resolved instanceof CosStream stream) {
-                    try {
-                        output.write(decoded(stream, "page contents"));
+                    var part = decoded(stream, "page contents");
+                    var separator = output.size() > 0 ? 1L : 0L;
+                    require(output.size() + separator + part.length <= MAXIMUM_DECODED_STRUCTURAL_BYTES,
+                        "page contents exceeds the decoded size limit");
+                    if (separator > 0) {
                         output.write('\n');
-                    } catch (IOException impossible) {
-                        throw new AssertionError(impossible);
                     }
+                    output.writeBytes(part);
                 }
             }
             return output.toByteArray();
@@ -666,10 +674,12 @@ final class NativePdfParser {
         var softMask = dictionary.get("SMask");
         var hasSoftMask = softMask != null && !isName(softMask, "None");
         var safe = supportedImageFilters(filters, jpeg)
+            && width > 0 && height > 0
             && bits == 8 && components > 0
             && identityImageDecode(dictionary.get("Decode"), components)
             && safeSoftMask(softMask)
-            && !hasAny(dictionary, "Mask", "Metadata", "Alternates", "OPI", "Matte", "SMaskInData")
+            && !hasAny(dictionary, "F", "FFilter", "FDecodeParms",
+                "Mask", "Metadata", "Alternates", "OPI", "Matte", "SMaskInData")
             && !booleanValue(dictionary.get("ImageMask"))
             && !maskStreams().contains(stream);
         return new EmbeddedImage(pageNumber, resourceName, width, height, filter,
@@ -694,24 +704,33 @@ final class NativePdfParser {
         return maskStreams;
     }
 
-    private void collectMaskStreams(CosValue resourcesValue, Set<CosStream> masks, Set<CosStream> visited) {
-        if (resourcesValue == null || !(resolve(resourcesValue) instanceof CosDictionary resources)
-            || resources.get("XObject") == null || !(resolve(resources.get("XObject")) instanceof CosDictionary xobjects)) {
+    private void collectMaskStreams(CosValue initialResources, Set<CosStream> masks, Set<CosStream> visited) {
+        if (initialResources == null) {
             return;
         }
-        for (var value : xobjects.values().values()) {
-            if (!(resolve(value) instanceof CosStream stream) || !visited.add(stream)) {
+        var pending = new ArrayDeque<CosValue>();
+        pending.addLast(initialResources);
+        while (!pending.isEmpty()) {
+            var resourcesValue = pending.removeLast();
+            if (!(resolve(resourcesValue) instanceof CosDictionary resources)
+                || resources.get("XObject") == null
+                || !(resolve(resources.get("XObject")) instanceof CosDictionary xobjects)) {
                 continue;
             }
-            var dictionary = stream.dictionary();
-            for (var key : List.of("SMask", "Mask")) {
-                if (dictionary.get(key) != null && resolve(dictionary.get(key)) instanceof CosStream mask) {
-                    masks.add(mask);
-                    maskUses.merge(mask, 1, Integer::sum);
+            for (var value : xobjects.values().values()) {
+                if (!(resolve(value) instanceof CosStream stream) || !visited.add(stream)) {
+                    continue;
                 }
-            }
-            if (isName(dictionary.get("Subtype"), "Form")) {
-                collectMaskStreams(dictionary.get("Resources"), masks, visited);
+                var dictionary = stream.dictionary();
+                for (var key : List.of("SMask", "Mask")) {
+                    if (dictionary.get(key) != null && resolve(dictionary.get(key)) instanceof CosStream mask) {
+                        masks.add(mask);
+                        maskUses.merge(mask, 1, Integer::sum);
+                    }
+                }
+                if (isName(dictionary.get("Subtype"), "Form") && dictionary.get("Resources") != null) {
+                    pending.addLast(dictionary.get("Resources"));
+                }
             }
         }
     }
@@ -741,7 +760,8 @@ final class NativePdfParser {
                 && isName(dictionary.get("Subtype"), "Image")
                 && colorSpaceName(dictionary.get("ColorSpace")).equals("DeviceGray")
                 && !booleanValue(dictionary.get("ImageMask"))
-                && !hasAny(dictionary, "Mask", "SMask", "SMaskInData", "Matte", "Alternates", "OPI");
+                && !hasAny(dictionary, "F", "FFilter", "FDecodeParms",
+                    "Mask", "SMask", "SMaskInData", "Matte", "Alternates", "OPI");
         } catch (RuntimeException malformed) {
             return false;
         }
@@ -1067,8 +1087,12 @@ final class NativePdfParser {
                 return result;
             }
             CosValue result = switch (location) {
-                case DirectLocation direct -> parseIndirect(direct.offset(), reference.objectNumber()).value();
-                case CompressedLocation compressed -> resolveCompressed(reference, compressed);
+                case DirectLocation direct -> direct.generation() == reference.generation()
+                    ? parseIndirect(direct.offset(), reference.objectNumber()).value()
+                    : new CosNull();
+                case CompressedLocation compressed -> reference.generation() == 0
+                    ? resolveCompressed(reference, compressed)
+                    : new CosNull();
             };
             objects.put(reference, result);
             return result;
@@ -1089,6 +1113,7 @@ final class NativePdfParser {
         require(count >= 0 && count <= MAXIMUM_OBJECTS, "Invalid object stream count");
         var decoded = decoded(stream, "object stream");
         require(first >= 0 && first <= decoded.length, "Invalid object stream First offset");
+        require(count == 0 || (long) count * 3 <= first, "Invalid object stream count");
         var header = new Cursor(decoded, 0);
         var objectNumbers = new int[count];
         var offsets = new int[count];
@@ -1097,14 +1122,17 @@ final class NativePdfParser {
             offsets[index] = header.readInteger("object stream object offset");
         }
         require(location.index() >= 0 && location.index() < count, "Object stream index is outside N");
+        require(objectNumbers[location.index()] == reference.objectNumber(),
+            "Object stream index points to a different object");
         for (int index = 0; index < count; index++) {
             var offset = first + offsets[index];
             require(offset >= first && offset < decoded.length, "Object stream entry is outside the stream");
             var value = parseValue(new Cursor(decoded, offset), 0);
-            // An incremental update may have moved this object elsewhere; keep only the current revision.
+            // Keep only entries whose active xref location points to this object stream and exact index.
             var current = locations.get(objectNumbers[index]);
-            if (current == null || current instanceof CompressedLocation sibling
-                && sibling.objectStream() == location.objectStream()) {
+            if (current instanceof CompressedLocation sibling
+                && sibling.objectStream() == location.objectStream()
+                && sibling.index() == index) {
                 objects.putIfAbsent(new CosReference(objectNumbers[index], 0), value);
             }
         }
@@ -1183,7 +1211,7 @@ final class NativePdfParser {
         return Set.copyOf(result);
     }
 
-    private Rectangle rectangle(CosValue value, String description) {
+    Rectangle rectangle(CosValue value, String description) {
         var values = array(resolve(value), description).values();
         require(values.size() == 4, description + " must have four numbers");
         var x1 = number(resolve(values.get(0)), description);
@@ -1200,46 +1228,90 @@ final class NativePdfParser {
     private void readCrossReferences(long startOffset) {
         var pending = new ArrayDeque<Long>();
         var visited = new HashSet<Long>();
+        var freed = new HashSet<Integer>();
         pending.add(startOffset);
         while (!pending.isEmpty()) {
             var offset = pending.removeFirst();
             if (!visited.add(offset)) {
                 continue;
             }
-            require(offset >= 0 && offset < source.length, "xref offset is outside the PDF");
-            var cursor = new Cursor(source, intExact(offset, "xref offset"));
-            CosDictionary trailer;
-            if (cursor.peekKeyword("xref")) {
-                trailer = parseClassicXref(cursor);
-            } else {
-                trailer = parseXrefStream(offset);
+            var sectionFreed = new HashSet<Integer>();
+            var sectionTrailer = readXrefSection(offset, freed, sectionFreed);
+            recordTrailer(sectionTrailer);
+            var prev = previousOffset(sectionTrailer);
+            if (prev > 0) {
+                hasPreviousRevision = true;
+                pending.addLast(prev);
             }
-            if (this.trailer == null) {
-                this.trailer = trailer;
-            }
-            if (root == null && trailer.get("Root") != null) {
-                root = reference(trailer.get("Root"), "trailer Root");
-            }
-            encrypted |= trailer.get("Encrypt") != null;
-            if (trailer.get("XRefStm") != null) {
-                pending.addFirst(numberLong(resolveForTrailer(trailer.get("XRefStm")), "hybrid xref stream"));
-            }
-            if (trailer.get("Prev") != null) {
-                var prevOffset = numberLong(resolveForTrailer(trailer.get("Prev")), "xref Prev");
-                if (prevOffset > 0) {
+            // Hybrid xref streams belong to the same revision and may unhide objects marked free in the classic table.
+            var hybrid = hybridOffset(sectionTrailer);
+            while (hybrid != null && visited.add(hybrid)) {
+                var hybridTrailer = readXrefSection(hybrid, freed, sectionFreed);
+                recordTrailer(hybridTrailer);
+                var hybridPrev = previousOffset(hybridTrailer);
+                if (hybridPrev > 0) {
                     hasPreviousRevision = true;
-                    pending.addLast(prevOffset);
+                    pending.addLast(hybridPrev);
+                }
+                hybrid = hybridOffset(hybridTrailer);
+            }
+            for (var freedObject : sectionFreed) {
+                if (!locations.containsKey(freedObject)) {
+                    freed.add(freedObject);
                 }
             }
             require(locations.size() <= MAXIMUM_OBJECTS, "PDF has too many objects");
         }
     }
 
+    private CosDictionary readXrefSection(long offset, Set<Integer> freed, Set<Integer> sectionFreed) {
+        require(offset >= 0 && offset < source.length, "xref offset is outside the PDF");
+        var cursor = new Cursor(source, intExact(offset, "xref offset"));
+        return cursor.peekKeyword("xref")
+            ? parseClassicXref(cursor, freed, sectionFreed)
+            : parseXrefStream(offset, freed, sectionFreed);
+    }
+
+    private void recordTrailer(CosDictionary sectionTrailer) {
+        if (this.trailer == null) {
+            this.trailer = sectionTrailer;
+        }
+        if (root == null && present(sectionTrailer.get("Root"))) {
+            root = reference(sectionTrailer.get("Root"), "trailer Root");
+        }
+        if (encryptEntry == null && present(sectionTrailer.get("Encrypt"))) {
+            encryptEntry = sectionTrailer.get("Encrypt");
+            encrypted = true;
+        }
+        if (idEntry == null && present(sectionTrailer.get("ID"))) {
+            idEntry = sectionTrailer.get("ID");
+        }
+    }
+
+    private long previousOffset(CosDictionary sectionTrailer) {
+        var prev = sectionTrailer.get("Prev");
+        if (!present(prev)) {
+            return 0;
+        }
+        var value = numberLong(resolveForTrailer(prev), "xref Prev");
+        require(value >= 0, "xref Prev must not be negative");
+        return value;
+    }
+
+    private @Nullable Long hybridOffset(CosDictionary sectionTrailer) {
+        var stm = sectionTrailer.get("XRefStm");
+        return present(stm) ? numberLong(resolveForTrailer(stm), "hybrid xref stream") : null;
+    }
+
+    private static boolean present(@Nullable CosValue value) {
+        return value != null && !(value instanceof CosNull);
+    }
+
     private CosValue resolveForTrailer(CosValue value) {
         return value instanceof CosReference ? resolve(value) : value;
     }
 
-    private CosDictionary parseClassicXref(Cursor cursor) {
+    private CosDictionary parseClassicXref(Cursor cursor, Set<Integer> freed, Set<Integer> sectionFreed) {
         cursor.expectKeyword("xref");
         while (!cursor.peekKeyword("trailer")) {
             var firstObject = cursor.readInteger("xref subsection start");
@@ -1256,13 +1328,16 @@ final class NativePdfParser {
                     firstObject = 0;
                     continue;
                 }
+                var object = firstObject + index;
                 if (state.equals("n")) {
-                    var object = firstObject + index;
-                    if (object > 0) {
+                    if (object > 0 && !freed.contains(object)) {
                         locations.putIfAbsent(object, new DirectLocation(offset, generation));
                     }
                 } else {
                     require(state.equals("f"), "Invalid classic xref entry state");
+                    if (object > 0 && !locations.containsKey(object)) {
+                        sectionFreed.add(object);
+                    }
                 }
             }
         }
@@ -1270,7 +1345,7 @@ final class NativePdfParser {
         return dictionary(parseValue(cursor, 0), "classic xref trailer");
     }
 
-    private CosDictionary parseXrefStream(long offset) {
+    private CosDictionary parseXrefStream(long offset, Set<Integer> freed, Set<Integer> sectionFreed) {
         var indirect = parseIndirect(offset, null);
         var stream = stream(indirect.value(), "xref stream");
         var dictionary = stream.dictionary();
@@ -1305,12 +1380,19 @@ final class NativePdfParser {
                     continue;
                 }
                 if (type == 1) {
-                    locations.putIfAbsent(object, new DirectLocation(field2, intExact(field3, "xref generation")));
+                    if (!freed.contains(object)) {
+                        locations.putIfAbsent(object, new DirectLocation(field2, intExact(field3, "xref generation")));
+                    }
                 } else if (type == 2) {
-                    locations.putIfAbsent(object, new CompressedLocation(
-                        intExact(field2, "object stream number"), intExact(field3, "object stream index")));
+                    if (!freed.contains(object)) {
+                        locations.putIfAbsent(object, new CompressedLocation(
+                            intExact(field2, "object stream number"), intExact(field3, "object stream index")));
+                    }
                 } else {
                     require(type == 0, "Unknown xref stream entry type");
+                    if (!locations.containsKey(object)) {
+                        sectionFreed.add(object);
+                    }
                 }
             }
         }
@@ -1339,11 +1421,16 @@ final class NativePdfParser {
                 cursor.skipWhitespace();
                 cursor.expectKeyword("endstream");
             } else {
-                var end = indexOf(source, ENDSTREAM_TOKEN, cursor.position());
-                require(end >= cursor.position(), "PDF stream has no endstream marker");
+                var end = findEndStream(source, start);
+                require(end >= start, "PDF stream has no endstream marker");
                 var actualEnd = end;
-                while (actualEnd > cursor.position()
-                    && (source[actualEnd - 1] == '\n' || source[actualEnd - 1] == '\r')) {
+                // ISO 32000-2 7.3.8.1: strip at most one EOL marker (CRLF, LF, or CR) before endstream.
+                if (actualEnd > start && source[actualEnd - 1] == '\n') {
+                    actualEnd--;
+                    if (actualEnd > start && source[actualEnd - 1] == '\r') {
+                        actualEnd--;
+                    }
+                } else if (actualEnd > start && source[actualEnd - 1] == '\r') {
                     actualEnd--;
                 }
                 length = actualEnd - start;
@@ -1367,11 +1454,14 @@ final class NativePdfParser {
             }
         }
         if (value instanceof CosReference reference && locations.containsKey(reference.objectNumber())) {
-            try {
-                return integer(resolve(reference), "stream Length");
-            } catch (IllegalArgumentException ignored) {
-                return -1;
+            if (resolve(reference) instanceof CosNumber number) {
+                try {
+                    return Integer.parseInt(number.lexicalValue());
+                } catch (NumberFormatException ignored) {
+                    return -1;
+                }
             }
+            return -1;
         }
         return -1;
     }
@@ -1915,10 +2005,13 @@ final class NativePdfParser {
         return true;
     }
 
-    private static int indexOf(byte[] bytes, byte[] pattern, int start) {
-        for (int offset = Math.max(0, start); offset <= bytes.length - pattern.length; offset++) {
-            if (startsWith(bytes, offset, pattern)) {
-                return offset;
+    private static int findEndStream(byte[] bytes, int start) {
+        for (int offset = Math.max(0, start); offset <= bytes.length - ENDSTREAM_TOKEN.length; offset++) {
+            if (startsWith(bytes, offset, ENDSTREAM_TOKEN)) {
+                var after = offset + ENDSTREAM_TOKEN.length;
+                if (after == bytes.length || isDelimiter(bytes[after] & 0xff)) {
+                    return offset;
+                }
             }
         }
         return -1;
@@ -2271,8 +2364,8 @@ final class NativePdfParser {
                 var value = bytes[position++] & 0xff;
                 if (value == '#') {
                     require(position + 2 <= bytes.length, "Truncated PDF name escape");
-                    var high = Character.digit((char) bytes[position++], 16);
-                    var low = Character.digit((char) bytes[position++], 16);
+                    var high = Character.digit((char) (bytes[position++] & 0xff), 16);
+                    var low = Character.digit((char) (bytes[position++] & 0xff), 16);
                     require(high >= 0 && low >= 0, "Invalid PDF name escape");
                     output.write((high << 4) | low);
                 } else {
@@ -2356,6 +2449,12 @@ final class NativePdfParser {
                         return output.toByteArray();
                     }
                     output.write(value);
+                } else if (value == '\r') {
+                    // ISO 32000-2 7.3.4.2: unescaped CR or CRLF in a literal string decodes to a single LF.
+                    if (position < bytes.length && bytes[position] == '\n') {
+                        position++;
+                    }
+                    output.write('\n');
                 } else {
                     output.write(value);
                 }

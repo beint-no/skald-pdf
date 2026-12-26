@@ -32,11 +32,15 @@ import java.util.Set;
  */
 final class FontGlyphUsage {
     private static final int MAX_FORM_DEPTH = 16;
+    private static final int MAX_FORM_INVOCATIONS_PER_PAGE = 10_000;
 
     private final NativePdfParser parser;
     private final Map<CosDictionary, BitSet> cids = new IdentityHashMap<>();
     private final Set<CosDictionary> unknown = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<CosDictionary> inspected = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<CosDictionary> unknownResources = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<CosStream, byte[]> decodedForms = new IdentityHashMap<>();
+    private int pageFormInvocations;
 
     private FontGlyphUsage(NativePdfParser parser) {
         this.parser = parser;
@@ -58,12 +62,13 @@ final class FontGlyphUsage {
     }
 
     private void page(ImportedPage page) {
+        pageFormInvocations = 0;
         var resources = dictionaryOrNull(page.dictionary().get("Resources"));
         if (resources != null) {
             try {
                 walk(parser.contentBytes(page), resources, 0, Collections.newSetFromMap(new IdentityHashMap<>()));
             } catch (RuntimeException unfollowable) {
-                markReachableUnknown(resources, Collections.newSetFromMap(new IdentityHashMap<>()));
+                markReachableUnknown(resources);
             }
         }
         if (resolve(page.dictionary().get("Annots")) instanceof CosArray annotations) {
@@ -179,11 +184,12 @@ final class FontGlyphUsage {
             throw new IllegalArgumentException("Do names a missing XObject");
         }
         if (resolve(stream.dictionary().get("Subtype")) instanceof CosName form && form.value().equals("Form")) {
-            if (depth >= MAX_FORM_DEPTH || !forms.add(stream)) {
+            if (depth >= MAX_FORM_DEPTH || ++pageFormInvocations > MAX_FORM_INVOCATIONS_PER_PAGE || !forms.add(stream)) {
                 throw new IllegalArgumentException("Form nesting is too deep or cyclic");
             }
             var formResources = dictionaryOrNull(stream.dictionary().get("Resources"));
-            walk(parser.decodedStream(stream, "Form XObject"), formResources == null ? resources : formResources,
+            var formBytes = decodedForms.computeIfAbsent(stream, target -> parser.decodedStream(target, "Form XObject"));
+            walk(formBytes, formResources == null ? resources : formResources,
                 depth + 1, forms);
             forms.remove(stream);
         }
@@ -319,30 +325,35 @@ final class FontGlyphUsage {
         if (catalog instanceof CosDictionary root && resolve(root.get("AcroForm")) instanceof CosDictionary form) {
             var resources = dictionaryOrNull(form.get("DR"));
             if (resources != null) {
-                markReachableUnknown(resources, Collections.newSetFromMap(new IdentityHashMap<>()));
+                markReachableUnknown(resources);
             }
             if (resolve(form.get("Fields")) instanceof CosArray fields) {
-                markFieldFonts(fields, Collections.newSetFromMap(new IdentityHashMap<>()));
+                markFieldFonts(fields);
             }
         }
     }
 
-    private void markFieldFonts(CosArray fields, Set<CosDictionary> visited) {
-        for (var value : fields.values()) {
-            if (!(resolve(value) instanceof CosDictionary field) || !visited.add(field)) {
-                continue;
-            }
-            var resources = dictionaryOrNull(field.get("DR"));
-            if (resources != null) {
-                markReachableUnknown(resources, Collections.newSetFromMap(new IdentityHashMap<>()));
-            }
-            if (resolve(field.get("AP")) instanceof CosDictionary appearances) {
-                for (var appearance : appearances.values().values()) {
-                    markAppearanceUnknown(resolve(appearance));
+    private void markFieldFonts(CosArray initialFields) {
+        var pending = new ArrayDeque<CosArray>();
+        var visited = Collections.newSetFromMap(new IdentityHashMap<CosDictionary, Boolean>());
+        pending.addLast(initialFields);
+        while (!pending.isEmpty()) {
+            for (var value : pending.removeLast().values()) {
+                if (!(resolve(value) instanceof CosDictionary field) || !visited.add(field)) {
+                    continue;
                 }
-            }
-            if (resolve(field.get("Kids")) instanceof CosArray kids) {
-                markFieldFonts(kids, visited);
+                var resources = dictionaryOrNull(field.get("DR"));
+                if (resources != null) {
+                    markReachableUnknown(resources);
+                }
+                if (resolve(field.get("AP")) instanceof CosDictionary appearances) {
+                    for (var appearance : appearances.values().values()) {
+                        markAppearanceUnknown(resolve(appearance));
+                    }
+                }
+                if (resolve(field.get("Kids")) instanceof CosArray kids) {
+                    pending.addLast(kids);
+                }
             }
         }
     }
@@ -350,17 +361,21 @@ final class FontGlyphUsage {
     private void inspectIndirectUses(CosDictionary resources) {
         if (inspected.add(resources)) {
             for (var nested : indirectResources(resources)) {
-                markReachableUnknown(nested, Collections.newSetFromMap(new IdentityHashMap<>()));
+                markReachableUnknown(nested);
             }
-            var states = dictionaryOrNull(resources.get("ExtGState"));
-            if (states != null) {
-                for (var value : states.values().values()) {
-                    if (resolve(value) instanceof CosDictionary state
-                        && resolve(state.get("Font")) instanceof CosArray setting
-                        && !setting.values().isEmpty()
-                        && resolve(setting.values().getFirst()) instanceof CosDictionary font) {
-                        unknown.add(font);
-                    }
+            markExtGStateFonts(resources);
+        }
+    }
+
+    private void markExtGStateFonts(CosDictionary resources) {
+        var states = dictionaryOrNull(resources.get("ExtGState"));
+        if (states != null) {
+            for (var value : states.values().values()) {
+                if (resolve(value) instanceof CosDictionary state
+                    && resolve(state.get("Font")) instanceof CosArray setting
+                    && !setting.values().isEmpty()
+                    && resolve(setting.values().getFirst()) instanceof CosDictionary font) {
+                    unknown.add(font);
                 }
             }
         }
@@ -397,44 +412,63 @@ final class FontGlyphUsage {
         return result;
     }
 
-    private void markAppearanceUnknown(CosValue appearance) {
-        if (appearance instanceof CosStream stream) {
-            var resources = dictionaryOrNull(stream.dictionary().get("Resources"));
-            if (resources != null) {
-                markReachableUnknown(resources, Collections.newSetFromMap(new IdentityHashMap<>()));
-            }
-        } else if (appearance instanceof CosDictionary states) {
-            for (var state : states.values().values()) {
-                markAppearanceUnknown(resolve(state));
-            }
-        }
-    }
-
-    private void markReachableUnknown(CosDictionary resources, Set<CosDictionary> visited) {
-        if (!visited.add(resources)) {
+    private void markAppearanceUnknown(CosValue initialAppearance) {
+        if (initialAppearance == null) {
             return;
         }
-        var fonts = dictionaryOrNull(resources.get("Font"));
-        if (fonts != null) {
-            for (var value : fonts.values().values()) {
-                if (resolve(value) instanceof CosDictionary font) {
-                    unknown.add(font);
+        var pending = new ArrayDeque<CosValue>();
+        var visitedStates = Collections.newSetFromMap(new IdentityHashMap<CosDictionary, Boolean>());
+        pending.addLast(initialAppearance);
+        while (!pending.isEmpty()) {
+            var appearance = pending.removeLast();
+            if (appearance instanceof CosStream stream) {
+                var resources = dictionaryOrNull(stream.dictionary().get("Resources"));
+                if (resources != null) {
+                    markReachableUnknown(resources);
                 }
-            }
-        }
-        var xobjects = dictionaryOrNull(resources.get("XObject"));
-        if (xobjects != null) {
-            for (var value : xobjects.values().values()) {
-                if (resolve(value) instanceof CosStream stream) {
-                    var nested = dictionaryOrNull(stream.dictionary().get("Resources"));
-                    if (nested != null) {
-                        markReachableUnknown(nested, visited);
+            } else if (appearance instanceof CosDictionary states && visitedStates.add(states)) {
+                for (var state : states.values().values()) {
+                    var resolved = resolve(state);
+                    if (resolved != null) {
+                        pending.addLast(resolved);
                     }
                 }
             }
         }
-        for (var nested : indirectResources(resources)) {
-            markReachableUnknown(nested, visited);
+    }
+
+    private void markReachableUnknown(CosDictionary initialResources) {
+        var pending = new ArrayDeque<CosDictionary>();
+        if (unknownResources.add(initialResources)) {
+            pending.addLast(initialResources);
+        }
+        while (!pending.isEmpty()) {
+            var resources = pending.removeLast();
+            var fonts = dictionaryOrNull(resources.get("Font"));
+            if (fonts != null) {
+                for (var value : fonts.values().values()) {
+                    if (resolve(value) instanceof CosDictionary font) {
+                        unknown.add(font);
+                    }
+                }
+            }
+            markExtGStateFonts(resources);
+            var xobjects = dictionaryOrNull(resources.get("XObject"));
+            if (xobjects != null) {
+                for (var value : xobjects.values().values()) {
+                    if (resolve(value) instanceof CosStream stream) {
+                        var nested = dictionaryOrNull(stream.dictionary().get("Resources"));
+                        if (nested != null && unknownResources.add(nested)) {
+                            pending.addLast(nested);
+                        }
+                    }
+                }
+            }
+            for (var nested : indirectResources(resources)) {
+                if (unknownResources.add(nested)) {
+                    pending.addLast(nested);
+                }
+            }
         }
     }
 

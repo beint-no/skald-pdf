@@ -154,6 +154,85 @@ class SinglePageImageTest {
         }
     }
 
+    @Test
+    void acceptsUncroppedSinglePageImageWithNonZeroMediaBoxOrigin() throws Exception {
+        var jpeg = jpeg(1200, 1600, new Color(80, 110, 60));
+        var shifted = rawSinglePagePdfWithBoxes(
+            jpeg.samples(), 1200, 1600, "[100 100 695 942]", null,
+            "/Im1", "q 595 0 0 842 100 100 cm /Im1 Do Q");
+        try (var doc = new PdfDocument(new PdfReader(shifted))) {
+            var detected = doc.singlePageImage();
+            assertTrue(detected.isPresent());
+            assertEquals(1, detected.get().exifOrientation());
+        }
+    }
+
+    @Test
+    void rejectsImageCroppedByShiftedMediaBoxOrigin() throws Exception {
+        var jpeg = jpeg(1200, 1200, new Color(80, 110, 60));
+        var croppedByMediaBox = rawSinglePagePdfWithBoxes(
+            jpeg.samples(), 1200, 1200, "[100 100 400 400]", "[0 0 400 400]",
+            "/Im1", "q 300 0 0 300 0 0 cm /Im1 Do Q");
+        try (var doc = new PdfDocument(new PdfReader(croppedByMediaBox))) {
+            assertTrue(doc.singlePageImage().isEmpty());
+        }
+    }
+
+    @Test
+    void matchesHexEscapedImageResourceNamesInContentStreams() throws Exception {
+        var jpeg = jpeg(1200, 1600, new Color(80, 110, 60));
+        var escapedName = rawSinglePagePdfWithBoxes(
+            jpeg.samples(), 1200, 1600, "[0 0 595 842]", null,
+            "/Image#201", "q 595 0 0 842 0 0 cm /Image#201 Do Q");
+        try (var doc = new PdfDocument(new PdfReader(escapedName))) {
+            assertTrue(doc.singlePageImage().isPresent());
+        }
+    }
+
+    private static byte[] rawSinglePagePdfWithBoxes(
+        byte[] jpegBytes, int width, int height, String mediaBox, String cropBox,
+        String imageKey, String contentStream
+    ) throws Exception {
+        var out = new ByteArrayOutputStream();
+        out.write("%PDF-1.4\n".getBytes(StandardCharsets.ISO_8859_1));
+        int[] offsets = new int[6];
+
+        offsets[1] = out.size();
+        out.write("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".getBytes(StandardCharsets.ISO_8859_1));
+
+        offsets[2] = out.size();
+        out.write("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".getBytes(StandardCharsets.ISO_8859_1));
+
+        offsets[3] = out.size();
+        out.write(("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox " + mediaBox
+            + (cropBox == null ? "" : " /CropBox " + cropBox)
+            + " /Resources << /XObject << " + imageKey + " 4 0 R >> >> /Contents 5 0 R >>\nendobj\n")
+            .getBytes(StandardCharsets.ISO_8859_1));
+
+        offsets[4] = out.size();
+        out.write(("4 0 obj\n<< /Type /XObject /Subtype /Image /Width " + width + " /Height " + height
+            + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length " + jpegBytes.length
+            + " >>\nstream\n").getBytes(StandardCharsets.ISO_8859_1));
+        out.write(jpegBytes);
+        out.write("\nendstream\nendobj\n".getBytes(StandardCharsets.ISO_8859_1));
+
+        var contentBytes = contentStream.getBytes(StandardCharsets.ISO_8859_1);
+        offsets[5] = out.size();
+        out.write(("5 0 obj\n<< /Length " + contentBytes.length + " >>\nstream\n")
+            .getBytes(StandardCharsets.ISO_8859_1));
+        out.write(contentBytes);
+        out.write("\nendstream\nendobj\n".getBytes(StandardCharsets.ISO_8859_1));
+
+        int xrefOffset = out.size();
+        out.write("xref\n0 6\n0000000000 65535 f \n".getBytes(StandardCharsets.ISO_8859_1));
+        for (int i = 1; i <= 5; i++) {
+            out.write(String.format("%010d 00000 n \n", offsets[i]).getBytes(StandardCharsets.ISO_8859_1));
+        }
+        out.write(("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + xrefOffset + "\n%%EOF\n")
+            .getBytes(StandardCharsets.ISO_8859_1));
+        return out.toByteArray();
+    }
+
     private static byte[] singlePagePdf(ImageData image) throws Exception {
         var out = new ByteArrayOutputStream();
         try (var doc = new PdfDocument(new PdfWriter(out))) {

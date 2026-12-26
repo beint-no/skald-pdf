@@ -129,6 +129,12 @@ final class ContentScanner<K> {
                 if (depth > 0) {
                     output.write(value);
                 }
+            } else if (value == '\r') {
+                // ISO 32000-2 7.3.4.2: unescaped CR or CRLF in a literal string decodes to a single LF.
+                if (position < bytes.length && bytes[position] == '\n') {
+                    position++;
+                }
+                output.write('\n');
             } else {
                 output.write(value);
             }
@@ -198,6 +204,10 @@ final class ContentScanner<K> {
                 position += 2;
             } else if (bytes[position] == '(') {
                 literal();
+            } else if (bytes[position] == '<') {
+                hex();
+            } else if (bytes[position] == '%') {
+                skipIgnorable();
             } else {
                 position++;
             }
@@ -208,10 +218,35 @@ final class ContentScanner<K> {
     private String name() {
         position++;
         var start = position;
-        while (position < bytes.length && !isDelimiter(bytes[position] & 0xff)) {
+        while (position < bytes.length) {
+            var value = bytes[position] & 0xff;
+            if (isDelimiter(value)) {
+                return new String(bytes, start, position - start, StandardCharsets.ISO_8859_1);
+            }
+            if (value == '#') {
+                break;
+            }
             position++;
         }
-        return new String(bytes, start, position - start, StandardCharsets.ISO_8859_1);
+        if (position >= bytes.length) {
+            return new String(bytes, start, position - start, StandardCharsets.ISO_8859_1);
+        }
+        var output = new java.io.ByteArrayOutputStream(Math.max(16, position - start + 8));
+        output.write(bytes, start, position - start);
+        while (position < bytes.length && !isDelimiter(bytes[position] & 0xff)) {
+            var value = bytes[position++] & 0xff;
+            if (value == '#' && position + 2 <= bytes.length) {
+                var high = Character.digit((char) (bytes[position] & 0xff), 16);
+                var low = Character.digit((char) (bytes[position + 1] & 0xff), 16);
+                if (high >= 0 && low >= 0) {
+                    output.write((high << 4) | low);
+                    position += 2;
+                    continue;
+                }
+            }
+            output.write(value);
+        }
+        return output.toString(StandardCharsets.ISO_8859_1);
     }
 
     private Object wordOrNumber() {

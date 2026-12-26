@@ -93,6 +93,46 @@ class EncryptedInputTest {
         }
     }
 
+    @Test
+    void treatsNullEncryptTrailerEntryAsUnencrypted() {
+        var unencrypted = new StringBuilder("%PDF-1.7\n");
+        var offsets = new int[4];
+        offsets[1] = unencrypted.length();
+        unencrypted.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        offsets[2] = unencrypted.length();
+        unencrypted.append("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+        offsets[3] = unencrypted.length();
+        unencrypted.append("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n");
+        var xref = unencrypted.length();
+        unencrypted.append("xref\n0 4\n0000000000 65535 f \n");
+        for (int i = 1; i <= 3; i++) {
+            unencrypted.append(String.format("%010d 00000 n \n", offsets[i]));
+        }
+        unencrypted.append("trailer\n<< /Size 4 /Root 1 0 R /Encrypt null >>\nstartxref\n").append(xref).append("\n%%EOF\n");
+        try (var pdf = new PdfDocument(new PdfReader(unencrypted.toString().getBytes(StandardCharsets.US_ASCII)))) {
+            assertFalse(pdf.isEncrypted());
+            assertEquals(1, pdf.getNumberOfPages());
+        }
+    }
+
+    @Test
+    void readsEncryptAndIdEntriesFromPreviousRevisionTrailer() throws Exception {
+        var base = pdfBoxFile(128, true, false, true, "");
+        var baseParser = new NativePdfParser(base);
+        var updated = new ByteArrayOutputStream();
+        updated.writeBytes(base);
+        var updateXref = updated.size();
+        updated.writeBytes(("xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size "
+            + (baseParser.maximumObjectNumber() + 1)
+            + " /Root " + baseParser.catalogReference().objectNumber() + " 0 R"
+            + " /Prev " + baseParser.startXref()
+            + " >>\nstartxref\n" + updateXref + "\n%%EOF\n").getBytes(StandardCharsets.US_ASCII));
+        try (var pdf = new PdfDocument(new PdfReader(updated.toByteArray()))) {
+            assertTrue(pdf.isEncrypted());
+            assertEquals(2, pdf.getNumberOfPages());
+        }
+    }
+
     private static byte[] pdfBoxFile(int keyBits, boolean aes, boolean objectStreams, boolean restricted,
                                      String userPassword) throws Exception {
         try (var document = new PDDocument()) {
