@@ -210,11 +210,15 @@ final class NativePdfWriter {
             signatureWidget = objects.reserveUnpacked();
         }
         var importers = new IdentityHashMap<NativePdfParser, ImportContext>();
+        var importerOrder = new ArrayList<ImportContext>();
         for (int index = 0; index < pages.size(); index++) {
             var imported = pages.get(index).importedPage();
             if (imported != null) {
-                importers.computeIfAbsent(imported.source(), source -> new ImportContext(source, objects, encryption))
-                    .map(imported.reference(), pageObjects.get(index));
+                importers.computeIfAbsent(imported.source(), source -> {
+                    var context = new ImportContext(source, objects, encryption);
+                    importerOrder.add(context);
+                    return context;
+                }).map(imported.reference(), pageObjects.get(index));
             }
         }
 
@@ -257,13 +261,18 @@ final class NativePdfWriter {
                 pageBody = ascii(body.append(" >>").toString());
             } else {
                 var replacements = replacementImages(document, index + 1, objects, sharedImages);
+                var importer = importers.get(imported.source());
+                importer.resetEncryptedString();
                 pageBody = importedPage(imported, page, pagesObject, saveGraphicsState, contentObject, fontObjects,
                     imageObjects, opacityObjects, shadingObjects, linkObjects,
-                    importers.get(imported.source()), replacements);
+                    importer, replacements);
+                if (importer.consumeEncryptedString()) {
+                    objects.markUnpacked(pageObjects.get(index));
+                }
             }
             objects.set(pageObjects.get(index), pageBody);
         }
-        importers.values().forEach(ImportContext::finish);
+        importerOrder.forEach(ImportContext::finish);
         objects.set(pagesObject, ascii(format("<< /Type /Pages /Count %d /Kids [%s] >>",
             pageObjects.size(), references(pageObjects))));
 
@@ -434,11 +443,12 @@ final class NativePdfWriter {
             metrics.pdfUnit(metrics.descent()), metrics.pdfUnit(metrics.capHeight()),
             font.bold() ? 120 : 80, fontFile)));
         var widths = widths(font.widths(usage.glyphs()));
-        var cidFont = objects.add(ascii(format(
+        var cidFontBody = ascii(format(
             "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s "
-                + "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+                + "/CIDSystemInfo << /Registry %s /Ordering %s /Supplement 0 >> "
                 + "/FontDescriptor %d 0 R /CIDToGIDMap /Identity /DW 1000 /W %s >>",
-            postScriptName, descriptor, widths)));
+            postScriptName, literalString("Adobe"), literalString("Identity"), descriptor, widths));
+        var cidFont = encryption == null ? objects.add(cidFontBody) : objects.addUnpacked(cidFontBody);
         var toUnicode = objects.add(stream("", toUnicode(usage.unicodeByGlyph), true));
         return objects.add(ascii(format(
             "<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /Identity-H "
@@ -631,11 +641,13 @@ final class NativePdfWriter {
                 : link.namedDestination() != null
                     ? "<< /Type /Action /S /GoTo /D " + literalString(link.namedDestination()) + " >>"
                     : goToAction(link.destinationPage(), pageObjects, pages);
-            result.add(objects.add(ascii(format(
+            var hasEncryptedString = encryption != null && (link.uri() != null || link.namedDestination() != null);
+            var body = ascii(format(
                 "<< /Type /Annot /Subtype /Link /Rect [%s %s %s %s] /Border [0 0 0] /F 4 /H /N /A %s >>",
                 number(bounds.getLeft()), number(bounds.getBottom()),
                 number(bounds.getRight()), number(bounds.getTop()),
-                action))));
+                action));
+            result.add(hasEncryptedString ? objects.addUnpacked(body) : objects.add(body));
         }
         return result;
     }
@@ -658,16 +670,16 @@ final class NativePdfWriter {
             .append(field.subFilter()).append(' ')
             .append(byteRange)
             .append(" /Contents <").append(contents).append('>');
-        if (field.pdfDate() != null) {
+        if (!field.pdfDate().isEmpty()) {
             dictionary.append(" /M ").append(literalString(field.pdfDate()));
         }
-        if (field.reason() != null) {
+        if (!field.reason().isEmpty()) {
             dictionary.append(" /Reason ").append(literalString(field.reason()));
         }
-        if (field.location() != null) {
+        if (!field.location().isEmpty()) {
             dictionary.append(" /Location ").append(literalString(field.location()));
         }
-        if (field.contact() != null) {
+        if (!field.contact().isEmpty()) {
             dictionary.append(" /ContactInfo ").append(literalString(field.contact()));
         }
         objects.set(signatureObject, ascii(dictionary.append(" >>").toString()));
@@ -680,10 +692,11 @@ final class NativePdfWriter {
             .append("] /H /N");
         if (field.visible()) {
             var appearance = objects.add(stream(
-                format("/Type /XObject /Subtype /Form /BBox [0 0 %s %s] /Resources << >>",
+                format("/Type /XObject /Subtype /Form /BBox [0 0 %s %s] "
+                    + "/Resources << /ExtGState << /Gs1 << /Type /ExtGState /ca 0.08 >> >> >>",
                     number(bounds.getWidth()), number(bounds.getHeight())),
                 ascii(format(
-                    "q 0.09 0.33 0.25 RG 1.25 w 2 2 %s %s re S 0.09 0.33 0.25 0.08 rg 2 2 %s %s re f Q\n",
+                    "q 0.09 0.33 0.25 RG 1.25 w 2 2 %s %s re S /Gs1 gs 0.09 0.33 0.25 rg 2 2 %s %s re f Q\n",
                     number(Math.max(0, bounds.getWidth() - 4)),
                     number(Math.max(0, bounds.getHeight() - 4)),
                     number(Math.max(0, bounds.getWidth() - 4)),
@@ -716,14 +729,15 @@ final class NativePdfWriter {
                 .append(pageObjects.get(dest.pageNumber() - 1)).append(" 0 R /XYZ null ")
                 .append(number(dest.top())).append(" null] ");
         }
-        return objects.add(ascii("<< /Names " + names.append("] >>")));
+        var body = ascii("<< /Names " + names.append("] >>"));
+        return encryption == null ? objects.add(body) : objects.addUnpacked(body);
     }
 
     private int addOutlines(ObjectStore objects, PdfDocument document, List<Integer> pageObjects) {
         var items = document.outlines();
         var root = objects.reserve();
         var itemObjects = new ArrayList<Integer>(items.size());
-        items.forEach(ignored -> itemObjects.add(objects.reserve()));
+        items.forEach(ignored -> itemObjects.add(encryption == null ? objects.reserve() : objects.reserveUnpacked()));
         for (int index = 0; index < items.size(); index++) {
             var item = items.get(index);
             if (item.pageNumber() > pageObjects.size()) {
@@ -1233,11 +1247,22 @@ final class NativePdfWriter {
         private final Map<CosReference, Integer> objects = new LinkedHashMap<>();
         private final ArrayDeque<CosReference> deferred = new ArrayDeque<>();
         private int nesting;
+        private boolean wroteEncryptedString;
 
         ImportContext(NativePdfParser source, ObjectStore target, Revision6Encryption encryption) {
             this.source = source;
             this.target = target;
             this.encryption = encryption;
+        }
+
+        void resetEncryptedString() {
+            wroteEncryptedString = false;
+        }
+
+        boolean consumeEncryptedString() {
+            var value = wroteEncryptedString;
+            wroteEncryptedString = false;
+            return value;
         }
 
         void map(CosReference sourceReference, int targetObject) {
@@ -1292,6 +1317,9 @@ final class NativePdfWriter {
                 case CosName pdfName -> "/" + name(pdfName.value());
                 case CosString string -> {
                     var bytes = encryption == null ? string.bytes() : encryption.encrypt(string.bytes());
+                    if (encryption != null) {
+                        wroteEncryptedString = true;
+                    }
                     yield "<" + hex(bytes) + ">";
                 }
                 case CosArray array -> {
@@ -1334,8 +1362,14 @@ final class NativePdfWriter {
 
         private void write(CosReference reference, int object) {
             nesting++;
+            var previousEncryptedString = wroteEncryptedString;
+            wroteEncryptedString = false;
             var value = source.resolve(reference);
             target.set(object, value instanceof CosStream stream ? rawStream(stream) : ascii(direct(value)));
+            if (wroteEncryptedString && !(value instanceof CosStream)) {
+                target.markUnpacked(object);
+            }
+            wroteEncryptedString = previousEncryptedString;
             nesting--;
         }
 
@@ -1380,12 +1414,22 @@ final class NativePdfWriter {
             return number;
         }
 
+        void markUnpacked(int number) {
+            unpacked.add(number);
+        }
+
         boolean mayPack(int number) {
             return !unpacked.contains(number);
         }
 
         int add(byte[] body) {
             var number = reserve();
+            set(number, body);
+            return number;
+        }
+
+        int addUnpacked(byte[] body) {
+            var number = reserveUnpacked();
             set(number, body);
             return number;
         }

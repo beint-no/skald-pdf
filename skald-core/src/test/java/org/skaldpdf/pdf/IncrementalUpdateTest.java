@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IncrementalUpdateTest {
@@ -21,13 +22,23 @@ class IncrementalUpdateTest {
     void appendsASecondPlaceholderAfterASealedRevision() {
         var first = IncrementalUpdate.appendSignaturePlaceholder(unsignedPage(),
             SignatureField.invisible("First"));
-        assertTrue(new String(first, java.nio.charset.StandardCharsets.ISO_8859_1)
-            .contains("/ByteRange [0 0000000000 0000000000 0000000000]"));
+        var firstAscii = new String(first, java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertTrue(firstAscii.contains("/ByteRange [0 0000000000 0000000000 0000000000]"));
+        assertFalse(firstAscii.contains("/M ()"));
+        assertFalse(firstAscii.contains("/Reason ()"));
+        assertFalse(firstAscii.contains("/Location ()"));
+        assertFalse(firstAscii.contains("/ContactInfo ()"));
         var second = IncrementalUpdate.appendSignaturePlaceholder(first,
             SignatureField.invisible("Second"));
         var ascii = new String(second, java.nio.charset.StandardCharsets.ISO_8859_1);
         assertTrue(ascii.contains("/T (First)") || ascii.contains("/T (Second)"));
         assertTrue(ascii.contains("startxref"));
+    }
+
+    @Test
+    void rejectsOutOfRangeSignaturePage() {
+        assertThrows(IllegalArgumentException.class, () -> IncrementalUpdate.appendSignaturePlaceholder(
+            unsignedPage(), SignatureField.invisible("OutOfRange").onPage(2)));
     }
 
     private static byte[] unsignedPage() {

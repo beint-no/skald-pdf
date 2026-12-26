@@ -142,10 +142,10 @@ public final class ImageData implements ImageSource {
     /** Creates DeviceRGB samples with a separate 8-bit alpha plane. */
     public static ImageData fromRgb(int width, int height, byte[] rgb, byte[] alpha) {
         Objects.requireNonNull(alpha, "alpha");
-        if (alpha.length != Math.multiplyExact(width, height)) {
+        var image = fromRaster(width, height, 3, rgb);
+        if (alpha.length != width * height) {
             throw new IllegalArgumentException("Alpha sample length does not match its dimensions");
         }
-        var image = fromRaster(width, height, 3, rgb);
         return new ImageData(image.samples, isOpaque(alpha) ? null : alpha.clone(), width, height, 3, false);
     }
 

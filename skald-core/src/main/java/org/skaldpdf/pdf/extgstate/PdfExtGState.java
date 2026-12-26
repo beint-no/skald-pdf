@@ -7,7 +7,7 @@ public final class PdfExtGState {
     }
 
     public PdfExtGState setFillOpacity(float value) {
-        if (value < 0 || value > 1) {
+        if (!Float.isFinite(value) || value < 0 || value > 1) {
             throw new IllegalArgumentException("Opacity must be between 0 and 1");
         }
         fillOpacity = value;

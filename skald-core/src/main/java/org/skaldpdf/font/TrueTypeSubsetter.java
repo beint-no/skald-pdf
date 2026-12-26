@@ -209,6 +209,7 @@ final class TrueTypeSubsetter {
             var glyph = queue.get(cursor);
             var start = loca[glyph];
             var end = loca[glyph + 1];
+            TrueTypeFont.require(start >= 0 && end >= start && end <= glyf.length(), "Invalid glyph bounds");
             if (end - start < 10) {
                 continue;
             }
@@ -222,6 +223,7 @@ final class TrueTypeSubsetter {
                 TrueTypeFont.require(component + 4 <= glyf.offset() + end, "Truncated composite glyph");
                 var flags = TrueTypeFont.unsignedShort(buffer, component);
                 var child = TrueTypeFont.unsignedShort(buffer, component + 2);
+                TrueTypeFont.require(child < glyphCount, "Composite glyph references an out-of-range glyph");
                 if (result.add(child)) {
                     queue.add(child);
                 }
@@ -234,6 +236,7 @@ final class TrueTypeSubsetter {
                 } else if ((flags & 0x0080) != 0) {
                     component += 8;
                 }
+                TrueTypeFont.require(component <= glyf.offset() + end, "Truncated composite glyph");
                 more = (flags & 0x0020) != 0;
             }
         }
@@ -245,13 +248,18 @@ final class TrueTypeSubsetter {
         var locaTable = requiredTable("loca");
         var buffer = TrueTypeFont.buffer(source);
         var format = TrueTypeFont.signedShort(buffer, head.offset() + 50);
+        TrueTypeFont.require(format == 0 || format == 1, "Unsupported loca format");
         var result = new int[glyphCount + 1];
         var entrySize = format == 0 ? Short.BYTES : Integer.BYTES;
-        TrueTypeFont.require(locaTable.length() >= result.length * entrySize, "Truncated loca table");
+        TrueTypeFont.require(locaTable.length() >= (long) result.length * entrySize, "Truncated loca table");
         for (int index = 0; index < result.length; index++) {
-            result[index] = format == 0
-                ? TrueTypeFont.unsignedShort(buffer, locaTable.offset() + index * entrySize) * 2
-                : buffer.getInt(locaTable.offset() + index * entrySize);
+            if (format == 0) {
+                result[index] = TrueTypeFont.unsignedShort(buffer, locaTable.offset() + index * entrySize) * 2;
+            } else {
+                var offset = TrueTypeFont.unsignedInt(buffer, locaTable.offset() + index * entrySize);
+                TrueTypeFont.require(offset <= Integer.MAX_VALUE, "Invalid loca offset");
+                result[index] = (int) offset;
+            }
         }
         return result;
     }

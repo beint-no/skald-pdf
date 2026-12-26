@@ -41,6 +41,10 @@ public final class PdfPage {
     private float generatedTextEndX;
     private float generatedTextBaseline;
     private float generatedTextFontSize;
+    private int nextFontIndex = 1;
+    private int nextImageIndex = 1;
+    private int nextOpacityIndex = 1;
+    private int nextShadingIndex = 1;
 
     PdfPage(PdfDocument document, PageSize pageSize) {
         this.document = document;
@@ -174,7 +178,7 @@ public final class PdfPage {
                                     float x, float baseline, float advance, float rotation) {
         document.ensureOpen();
         writeRotationMatrixIfNeeded();
-        var fontName = fonts.computeIfAbsent(font, ignored -> uniqueResourceName("SkF", fonts.size() + 1));
+        var fontName = fonts.computeIfAbsent(font, ignored -> uniqueFontName());
         var usage = fontUsage.computeIfAbsent(font, ignored -> new FontUsage());
         if (!generatedTextOpen || !color.equals(generatedTextColorValue)) {
             var colorOperator = formatRgbFill(color);
@@ -233,7 +237,7 @@ public final class PdfPage {
     }
 
     public String registerFont(PdfFont font, PdfFont.GlyphRun run) {
-        var name = fonts.computeIfAbsent(font, ignored -> uniqueResourceName("SkF", fonts.size() + 1));
+        var name = fonts.computeIfAbsent(font, ignored -> uniqueFontName());
         var usage = fontUsage.computeIfAbsent(font, ignored -> new FontUsage());
         var glyphs = run.glyphs();
         var codePoints = run.codePoints();
@@ -244,7 +248,7 @@ public final class PdfPage {
     }
 
     public String registerFont(PdfFont font, String text) {
-        var name = fonts.computeIfAbsent(font, ignored -> uniqueResourceName("SkF", fonts.size() + 1));
+        var name = fonts.computeIfAbsent(font, ignored -> uniqueFontName());
         var usage = fontUsage.computeIfAbsent(font, ignored -> new FontUsage());
         for (int offset = 0; offset < text.length();) {
             var codePoint = text.codePointAt(offset);
@@ -259,20 +263,19 @@ public final class PdfPage {
         if (existing != null) {
             return existing;
         }
-        var name = uniqueResourceName("SkIm", images.size() + 1);
+        var name = uniqueImageName();
         imageNames.put(image, name);
         images.add(new ImageResource(name, image));
         return name;
     }
 
     public String registerOpacity(float opacity) {
-        return opacities.computeIfAbsent(opacity,
-            ignored -> uniqueResourceName("SkGs", opacities.size() + 1));
+        return opacities.computeIfAbsent(opacity, ignored -> uniqueOpacityName());
     }
 
     public String registerAxialShading(float x0, float y0, float x1, float y1, Color start, Color end) {
         document.ensureOpen();
-        var name = uniqueResourceName("SkSh", shadings.size() + 1);
+        var name = uniqueShadingName();
         shadings.add(new ShadingResource(name, x0, y0, x1, y1, start, end));
         return name;
     }
@@ -333,12 +336,32 @@ public final class PdfPage {
             && opacities.isEmpty() && links.isEmpty() && shadings.isEmpty();
     }
 
-    private String uniqueResourceName(String prefix, int initial) {
-        var candidate = initial;
+    private String uniqueFontName() {
+        nextFontIndex = nextFreeResourceIndex("SkF", nextFontIndex);
+        return "SkF" + (nextFontIndex++);
+    }
+
+    private String uniqueImageName() {
+        nextImageIndex = nextFreeResourceIndex("SkIm", nextImageIndex);
+        return "SkIm" + (nextImageIndex++);
+    }
+
+    private String uniqueOpacityName() {
+        nextOpacityIndex = nextFreeResourceIndex("SkGs", nextOpacityIndex);
+        return "SkGs" + (nextOpacityIndex++);
+    }
+
+    private String uniqueShadingName() {
+        nextShadingIndex = nextFreeResourceIndex("SkSh", nextShadingIndex);
+        return "SkSh" + (nextShadingIndex++);
+    }
+
+    private int nextFreeResourceIndex(String prefix, int start) {
+        var candidate = start;
         while (importedPage != null && importedPage.resourceNames().contains(prefix + candidate)) {
             candidate++;
         }
-        return prefix + candidate;
+        return candidate;
     }
 
     private void writeRotationMatrixIfNeeded() {

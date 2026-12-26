@@ -74,4 +74,10 @@ class ImageSafetyTest {
         assertEquals(100, translucent.alphaBuffer().get(0) & 0xff);
         assertEquals(200, translucent.alphaBuffer().get(1) & 0xff);
     }
+
+    @Test
+    void rejectsOverflowingDimensionsWithAlphaAsIllegalArgument() {
+        assertThrows(IllegalArgumentException.class,
+            () -> ImageData.fromRgb(50_000, 50_000, new byte[0], new byte[0]));
+    }
 }
