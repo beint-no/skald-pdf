@@ -59,11 +59,18 @@ public final class NativeImages {
      * stored inside the PDF.
      */
     public static ImageData prepare(byte[] bytes, PrepareOptions options) {
+        return prepare(bytes, options, TurboJpeg.AVAILABLE);
+    }
+
+    static ImageData prepare(byte[] bytes, PrepareOptions options, boolean useTurboJpeg) {
         Objects.requireNonNull(bytes, "bytes");
         Objects.requireNonNull(options, "options");
+        if (isJpeg(bytes) && !useTurboJpeg) {
+            return RasterImages.prepareJpeg(bytes, options.maxEdge(), options.jpegQuality() / 100f);
+        }
         var raster = decode(bytes);
         raster = scaleToFit(raster, options.maxEdge());
-        if (TurboJpeg.AVAILABLE) {
+        if (useTurboJpeg) {
             return ImageData.fromJpeg(TurboJpeg.compress(raster, options.jpegQuality()));
         }
         return RasterImages.asJpeg(ImageData.fromRgb(raster.width(), raster.height(), raster.rgb()),

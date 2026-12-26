@@ -121,6 +121,9 @@ final class TurboJpeg {
                 if (width < 1 || height < 1) {
                     throw new IllegalStateException("TurboJPEG header has no dimensions");
                 }
+                if ((long) width * height > 100_000_000L) {
+                    throw new IllegalArgumentException("JPEG image exceeds the safe pixel limit");
+                }
                 var rgb = arena.allocate((long) width * height * 3);
                 check((int) DECOMPRESS.invokeExact(handle, src, (long) jpeg.length, rgb, 0, TJPF_RGB), handle);
                 return new Raster(width, height, rgb.toArray(ValueLayout.JAVA_BYTE));

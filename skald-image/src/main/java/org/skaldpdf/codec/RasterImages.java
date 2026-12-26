@@ -9,7 +9,11 @@ import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.awt.Color;
 import java.awt.RenderingHints;
+import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
+import java.awt.image.ColorModel;
+import java.awt.image.ComponentColorModel;
+import java.awt.image.DataBuffer;
 import java.awt.image.DataBufferInt;
 import java.awt.image.SinglePixelPackedSampleModel;
 import java.io.ByteArrayInputStream;
@@ -123,8 +127,37 @@ public final class RasterImages {
         return rasterize(source, width, height, true, quality);
     }
 
+    static ImageData prepareJpeg(byte[] bytes, int maxEdge, float quality) {
+        Objects.requireNonNull(bytes, "bytes");
+        if (bytes.length == 0) {
+            throw new IllegalArgumentException("Image data is empty");
+        }
+        if (bytes.length > MAXIMUM_ENCODED_BYTES) {
+            throw new IllegalArgumentException("Image data exceeds the safe encoded-size limit");
+        }
+        var header = inspect(bytes);
+        requireSafeDimensions(header.width, header.height);
+        BufferedImage input;
+        try {
+            input = readInMemory(bytes);
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("Unable to decode image data", exception);
+        }
+        if (input == null) {
+            throw new IllegalArgumentException("Unsupported or invalid image data");
+        }
+        requireSafeDimensions(input.getWidth(), input.getHeight());
+        var scale = Math.min(1, Math.min(maxEdge / (double) input.getWidth(), maxEdge / (double) input.getHeight()));
+        var width = Math.max(1, (int) Math.round(input.getWidth() * scale));
+        var height = Math.max(1, (int) Math.round(input.getHeight() * scale));
+        return rasterize(input, width, height, true, quality);
+    }
+
     private static ImageData rasterize(ImageData source, int width, int height, boolean jpeg, float quality) {
-        var input = toBufferedImage(source);
+        return rasterize(toBufferedImage(source), width, height, jpeg, quality);
+    }
+
+    private static ImageData rasterize(BufferedImage input, int width, int height, boolean jpeg, float quality) {
         var opaque = jpeg || !input.getColorModel().hasAlpha();
         var output = new BufferedImage(width, height, opaque ? BufferedImage.TYPE_INT_RGB : BufferedImage.TYPE_INT_ARGB);
         var graphics = output.createGraphics();
@@ -165,10 +198,25 @@ public final class RasterImages {
 
     /**
      * ImageIO's default stream cache spools non-file sources through a temp file; keep decoding in
-     * memory. {@code ImageIO.read(ImageInputStream)} closes the stream itself.
+     * memory and validate the image reader's frame dimensions before it allocates a raster.
      */
     private static @Nullable BufferedImage readInMemory(byte[] bytes) throws IOException {
-        return ImageIO.read(new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes)));
+        try (var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
+            var readers = ImageIO.getImageReaders(stream);
+            if (!readers.hasNext()) {
+                return null;
+            }
+            var reader = readers.next();
+            try {
+                reader.setInput(stream, true, true);
+                requireSafeDimensions(reader.getWidth(0), reader.getHeight(0));
+                return reader.read(0, reader.getDefaultReadParam());
+            } catch (IndexOutOfBoundsException exception) {
+                throw new IOException("Image contains no decodable frame", exception);
+            } finally {
+                reader.dispose();
+            }
+        }
     }
 
     static BufferedImage toBufferedImage(ImageData source) {
@@ -225,6 +273,14 @@ public final class RasterImages {
     }
 
     static ImageData fromBufferedImage(BufferedImage image) {
+        var colorModel = image.getColorModel();
+        if (isStandardGray(colorModel)) {
+            return fromGrayBufferedImage(image, colorModel);
+        }
+        return fromBufferedImageViaRgb(image);
+    }
+
+    private static ImageData fromBufferedImageViaRgb(BufferedImage image) {
         var width = image.getWidth();
         var height = image.getHeight();
         var pixels = argbPixels(image);
@@ -236,6 +292,72 @@ public final class RasterImages {
         var hasAlpha = image.getColorModel().hasAlpha();
         var alpha = hasAlpha ? new byte[owned.length] : null;
         unpackArgb(owned, rgb, alpha);
+        return alpha == null
+            ? ImageData.fromRgb(width, height, rgb)
+            : ImageData.fromRgb(width, height, rgb, alpha);
+    }
+
+    /**
+     * OpenJDK's ImageIO assigns the built-in linear {@code CS_GRAY} profile to 8/16-bit grayscale
+     * PNGs even when the encoded samples are ordinary sRGB/DeviceGray values; calling {@code getRGB}
+     * applies linear-to-sRGB gamma conversion and washes out midtones. Read those samples directly.
+     */
+    private static boolean isStandardGray(ColorModel colorModel) {
+        if (!(colorModel instanceof ComponentColorModel)
+            || !colorModel.getColorSpace().equals(ColorSpace.getInstance(ColorSpace.CS_GRAY))) {
+            return false;
+        }
+        var transferType = colorModel.getTransferType();
+        if (transferType != DataBuffer.TYPE_BYTE && transferType != DataBuffer.TYPE_USHORT) {
+            return false;
+        }
+        var expectedBits = transferType == DataBuffer.TYPE_BYTE ? 8 : 16;
+        for (var bits : colorModel.getComponentSize()) {
+            if (bits != expectedBits) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static ImageData fromGrayBufferedImage(BufferedImage image, ColorModel colorModel) {
+        var width = image.getWidth();
+        var height = image.getHeight();
+        var raster = image.getRaster();
+        var hasAlpha = colorModel.hasAlpha();
+        if (raster.getNumBands() != (hasAlpha ? 2 : 1)) {
+            return fromBufferedImageViaRgb(image);
+        }
+        var sixteenBit = colorModel.getTransferType() == DataBuffer.TYPE_USHORT;
+        var premultiplied = hasAlpha && colorModel.isAlphaPremultiplied();
+        var pixelCount = Math.multiplyExact(width, height);
+        var rgb = new byte[Math.multiplyExact(pixelCount, 3)];
+        var alpha = hasAlpha ? new byte[pixelCount] : null;
+        var grayRow = new int[width];
+        var alphaRow = hasAlpha ? new int[width] : null;
+        var rgbOffset = 0;
+        var alphaOffset = 0;
+        for (int y = 0; y < height; y++) {
+            raster.getSamples(0, y, width, 1, 0, grayRow);
+            if (alphaRow != null) {
+                raster.getSamples(0, y, width, 1, 1, alphaRow);
+            }
+            for (int x = 0; x < width; x++) {
+                var gray = grayRow[x];
+                if (alphaRow != null) {
+                    var a = alphaRow[x];
+                    if (premultiplied) {
+                        var max = sixteenBit ? 65535 : 255;
+                        gray = a == 0 ? 0 : Math.min(max, (int) (((long) gray * max + (a >>> 1)) / a));
+                    }
+                    alpha[alphaOffset++] = (byte) (sixteenBit ? (a + 128) / 257 : a);
+                }
+                var sample = (byte) (sixteenBit ? (gray + 128) / 257 : gray);
+                rgb[rgbOffset++] = sample;
+                rgb[rgbOffset++] = sample;
+                rgb[rgbOffset++] = sample;
+            }
+        }
         return alpha == null
             ? ImageData.fromRgb(width, height, rgb)
             : ImageData.fromRgb(width, height, rgb, alpha);
@@ -325,6 +447,10 @@ public final class RasterImages {
             return new Header(readU16Le(bytes, 6), readU16Le(bytes, 8), 0, false);
         }
         if (bytes.length >= 26 && bytes[0] == 'B' && bytes[1] == 'M') {
+            var headerSize = readInt32Le(bytes, 14);
+            if (headerSize == 12) {
+                return new Header(readU16Le(bytes, 18), readU16Le(bytes, 20), 0, false);
+            }
             return new Header(readInt32Le(bytes, 18), Math.abs(readInt32Le(bytes, 22)), 0, false);
         }
         throw new IllegalArgumentException("Unsupported or invalid image data");

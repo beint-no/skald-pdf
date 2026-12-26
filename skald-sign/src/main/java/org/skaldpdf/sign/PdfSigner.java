@@ -7,6 +7,7 @@ import org.skaldpdf.pdf.PdfReader;
 import org.skaldpdf.pdf.PdfWriter;
 import org.skaldpdf.pdf.SignatureField;
 import org.skaldpdf.sign.internal.CmsVerifier;
+import org.skaldpdf.sign.internal.SignatureFieldProfiles;
 import org.skaldpdf.sign.internal.SignaturePlaceholder;
 
 import java.io.ByteArrayOutputStream;
@@ -65,8 +66,30 @@ public final class PdfSigner {
 
     public static List<SignatureVerification> verify(byte[] pdf) {
         Objects.requireNonNull(pdf, "pdf");
-        var result = new ArrayList<SignatureVerification>();
-        for (var placeholder : SignaturePlaceholder.findAll(pdf)) {
+        var placeholders = SignaturePlaceholder.findAll(pdf);
+        var result = new ArrayList<SignatureVerification>(placeholders.size());
+        for (int index = 0; index < placeholders.size(); index++) {
+            var placeholder = placeholders.get(index);
+            if (!placeholder.covers(pdf, index == placeholders.size() - 1)) {
+                result.add(new SignatureVerification(
+                    false,
+                    false,
+                    false,
+                    placeholder.fieldName(),
+                    placeholder.reason(),
+                    placeholder.location(),
+                    placeholder.contact(),
+                    placeholder.pdfDate(),
+                    placeholder.subFilter(),
+                    SignatureFieldProfiles.profileName(placeholder.subFilter()),
+                    "",
+                    "",
+                    "",
+                    "SHA-256",
+                    List.of("PDF ByteRange does not cover the expected signed revision")
+                ));
+                continue;
+            }
             result.add(CmsVerifier.verify(
                 placeholder.contents(pdf),
                 placeholder.digest(pdf),

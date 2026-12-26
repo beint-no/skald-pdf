@@ -39,7 +39,8 @@ public final class X509SelfSigned {
             if (serial.equals(BigInteger.ZERO)) {
                 serial = BigInteger.ONE;
             }
-            var algorithm = Der.algorithm(Oids.SHA256_WITH_RSA);
+            var ec = "EC".equalsFoldCase(keyPair.getPrivate().getAlgorithm());
+            var algorithm = ec ? Der.sequence(Oids.ECDSA_WITH_SHA256) : Der.algorithm(Oids.SHA256_WITH_RSA);
             var extensions = Der.explicit(3, Der.sequence(
                 extension(Oids.KEY_USAGE, true, Der.bitString(6, new byte[] {(byte) 0xc0})),
                 extension(Oids.BASIC_CONSTRAINTS, true, Der.sequence(Der.booleanValue(false)))
@@ -54,7 +55,7 @@ public final class X509SelfSigned {
                 Der.raw(keyPair.getPublic().getEncoded()),
                 extensions
             );
-            var signer = Signature.getInstance("SHA256withRSA");
+            var signer = Signature.getInstance(ec ? "SHA256withECDSA" : "SHA256withRSA");
             signer.initSign(keyPair.getPrivate());
             signer.update(tbs);
             var certificate = Der.sequence(tbs, algorithm, Der.bitString(0, signer.sign()));

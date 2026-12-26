@@ -40,6 +40,7 @@ final class JpegXl {
     private static final MethodHandle BUFFER_SIZE;
     private static final MethodHandle SET_BUFFER;
     private static final MethodHandle COLOR_PROFILE;
+    private static final MethodHandle KEEP_ORIENTATION;
     static final boolean AVAILABLE;
     private static final boolean PDF_AVAILABLE;
 
@@ -47,7 +48,7 @@ final class JpegXl {
         var lookup = LIBRARY;
         if (lookup.isEmpty()) {
             CREATE = DESTROY = SUBSCRIBE = SET_INPUT = CLOSE_INPUT = PROCESS = BASIC = BUFFER_SIZE = SET_BUFFER
-                = COLOR_PROFILE = null;
+                = COLOR_PROFILE = KEEP_ORIENTATION = null;
             AVAILABLE = false;
             PDF_AVAILABLE = false;
         } else {
@@ -71,19 +72,24 @@ final class JpegXl {
             AVAILABLE = true;
             var pdfSupported = false;
             MethodHandle colorProfile = null;
+            MethodHandle keepOrientation = null;
             try {
                 var version = downcall(lib, "JxlDecoderVersion", FunctionDescriptor.of(ValueLayout.JAVA_INT));
                 if ((int) version.invokeExact() >= 11000) {
                     colorProfile = downcall(lib, "JxlDecoderGetColorAsEncodedProfile", FunctionDescriptor.of(
                         ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+                    keepOrientation = downcall(lib, "JxlDecoderSetKeepOrientation", FunctionDescriptor.of(
+                        ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
                     pdfSupported = true;
                 }
             } catch (Throwable unavailable) {
                 pdfSupported = false;
                 colorProfile = null;
+                keepOrientation = null;
             }
             PDF_AVAILABLE = pdfSupported;
             COLOR_PROFILE = colorProfile;
+            KEEP_ORIENTATION = keepOrientation;
         }
     }
 
@@ -116,6 +122,9 @@ final class JpegXl {
                 throw new IllegalStateException("JxlDecoderCreate failed");
             }
             try {
+                if (pdf) {
+                    check((int) KEEP_ORIENTATION.invokeExact(decoder, 1));
+                }
                 check((int) SUBSCRIBE.invokeExact(decoder, BASIC_INFO | FULL_IMAGE));
                 var input = arena.allocateFrom(ValueLayout.JAVA_BYTE, jxl);
                 check((int) SET_INPUT.invokeExact(decoder, input, (long) jxl.length));
@@ -136,6 +145,7 @@ final class JpegXl {
                 var width = 0;
                 var height = 0;
                 var channels = 3;
+                var haveAnimation = false;
                 var sizePtr = arena.allocate(ValueLayout.JAVA_LONG);
 
                 while (true) {
@@ -153,11 +163,12 @@ final class JpegXl {
                         check((int) BASIC.invokeExact(decoder, info));
                         width = info.get(ValueLayout.JAVA_INT, 4);
                         height = info.get(ValueLayout.JAVA_INT, 8);
+                        haveAnimation = info.get(ValueLayout.JAVA_INT, 44) != 0;
                         if (pdf) {
                             channels = info.get(ValueLayout.JAVA_INT, 52);
                             if ((long) width * height > 20_000_000L || info.get(ValueLayout.JAVA_INT, 48) != 1
                                 || info.get(ValueLayout.JAVA_INT, 12) != 8 || info.get(ValueLayout.JAVA_INT, 16) != 0
-                                || info.get(ValueLayout.JAVA_INT, 44) != 0 || info.get(ValueLayout.JAVA_INT, 56) != 0
+                                || haveAnimation || info.get(ValueLayout.JAVA_INT, 56) != 0
                                 || channels != 1 && channels != 3) {
                                 throw new IllegalArgumentException("Experimental PDF JPEG XL requires static opaque RGB8/Gray8");
                             }
@@ -179,8 +190,14 @@ final class JpegXl {
                         if (size < expected) {
                             throw new IllegalStateException("JPEG XL output buffer is smaller than RGB");
                         }
-                        pixels = arena.allocate(size);
+                        if (pixels == null) {
+                            pixels = arena.allocate(size);
+                        } else if (size > pixels.byteSize()) {
+                            throw new IllegalStateException("JPEG XL output buffer grew across frames");
+                        }
                         check((int) SET_BUFFER.invokeExact(decoder, format, pixels, size));
+                    } else if (status == FULL_IMAGE && !pdf && haveAnimation) {
+                        break;
                     }
                 }
                 if (pixels == null || width < 1 || height < 1) {

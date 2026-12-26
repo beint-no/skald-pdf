@@ -38,10 +38,10 @@ public final class DerReader {
         var start = offset;
         var header = tagLengthHeaderSize();
         var length = lengthAt(start);
-        offset = start + header + length;
-        if (offset > end) {
+        if (length > end - start - header) {
             throw new IllegalArgumentException("Truncated DER");
         }
+        offset = start + header + length;
         return Arrays.copyOfRange(data, start, offset);
     }
 
