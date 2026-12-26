@@ -69,6 +69,102 @@ class PdfOptimizerSafetyTest {
     }
 
     @Test
+    void downsampledLosslessImagesAreIdempotentUnderAttachmentDefaults() throws Exception {
+        var rgb = new byte[1000 * 1000 * 3];
+        new java.util.Random(29).nextBytes(rgb);
+        var alpha = new byte[1000 * 1000];
+        new java.util.Random(31).nextBytes(alpha);
+        var options = OptimizeOptions.attachments();
+
+        for (var image : java.util.List.of(
+            ImageData.fromRgb(1000, 1000, rgb),
+            ImageData.fromRgb(1000, 1000, rgb, alpha))) {
+            var source = pdfWithDrawn(image, 100, 100); // 720 ppi > 450 ppi
+            var once = PdfOptimizer.recompress(source, options);
+            var twice = PdfOptimizer.recompress(once, options);
+
+            assertTrue(once.length < source.length);
+            assertArrayEquals(once, twice);
+            var secondPassCalls = new AtomicInteger();
+            assertSame(once, PdfOptimizer.recompress(once, options, (embedded, policy) -> {
+                secondPassCalls.incrementAndGet();
+                return java.util.Optional.empty();
+            }));
+            assertEquals(0, secondPassCalls.get());
+        }
+
+        // Tightening the target resolution on a later pass must still re-downsample.
+        var once = PdfOptimizer.recompress(pdfWithDrawn(ImageData.fromRgb(1000, 1000, rgb), 100, 100), options);
+        var tighter = OptimizeOptions.builder()
+            .downsampleAbovePixelsPerInch(250)
+            .downsampleToPixelsPerInch(150)
+            .minimumSavingsBytes(1)
+            .minimumSavingsPercent(0)
+            .build();
+        var smaller = PdfOptimizer.recompress(once, tighter);
+        assertTrue(smaller.length < once.length);
+        try (var document = new PdfDocument(new PdfReader(smaller))) {
+            assertTrue(document.importedImages().getFirst().width() <= 210);
+        }
+    }
+
+    @Test
+    void downsamplingDoesNotOverflowForHighResolutionTargets() {
+        var rgb = new byte[1000 * 1000 * 3];
+        new java.util.Random(37).nextBytes(rgb);
+        var source = pdfWithDrawn(ImageData.fromRgb(1000, 1000, rgb), 0.01f, 0.01f); // 7,200,000 ppi
+        var options = OptimizeOptions.builder()
+            .maxEdge(2400)
+            .downsampleAbovePixelsPerInch(5_000_000)
+            .downsampleToPixelsPerInch(3_000_000)
+            .minimumLosslessBytes(0)
+            .minimumSavingsBytes(1)
+            .minimumSavingsPercent(0)
+            .build();
+        var observedMaxEdge = new AtomicInteger();
+        PdfOptimizer.recompress(source, options, (image, policy) -> {
+            observedMaxEdge.set(policy.maxEdge());
+            return java.util.Optional.empty();
+        });
+        assertEquals(417, observedMaxEdge.get());
+    }
+
+    @Test
+    void extendedOutputSkipsImageEncodingForConformanceProfiles() throws Exception {
+        var source = pdfWith(RasterImages.decode(noisyPng(640, 480)));
+        byte[] archival;
+        try (var document = Loader.loadPDF(source)) {
+            var metadata = new PDMetadata(document);
+            metadata.importXMPMetadata(("""
+                <?xpacket begin="\ufeff"?>
+                <x:xmpmeta xmlns:x="adobe:ns:meta/">
+                  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+                    <rdf:Description xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"
+                      pdfaid:part="2" pdfaid:conformance="B"/>
+                  </rdf:RDF>
+                </x:xmpmeta>
+                <?xpacket end="w"?>
+                """).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            document.getDocumentCatalog().setMetadata(metadata);
+            var output = new ByteArrayOutputStream();
+            document.save(output);
+            archival = output.toByteArray();
+        }
+        var calls = new AtomicInteger();
+        var options = OptimizeOptions.builder()
+            .experimentalJpegXl(true)
+            .minimumLosslessBytes(0)
+            .minimumSavingsBytes(1)
+            .minimumSavingsPercent(0)
+            .build();
+        assertSame(archival, PdfOptimizer.recompress(archival, options, (image, policy) -> {
+            calls.incrementAndGet();
+            return java.util.Optional.empty();
+        }));
+        assertEquals(0, calls.get());
+    }
+
+    @Test
     void returnsTheOriginalArrayForMalformedOrProtectedDocuments() {
         var malformed = "%PDF-not-a-document".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         assertSame(malformed, PdfOptimizer.recompress(malformed, TEST_OPTIONS));
@@ -1049,6 +1145,14 @@ class PdfOptimizerSafetyTest {
         var output = new ByteArrayOutputStream();
         try (var pdf = new PdfDocument(new PdfWriter(output))) {
             image.drawOn(pdf, pdf.addNewPage(new PageSize(400, 300)), 10, 10, 380, 280);
+        }
+        return output.toByteArray();
+    }
+
+    private static byte[] pdfWithDrawn(ImageData image, float width, float height) {
+        var output = new ByteArrayOutputStream();
+        try (var pdf = new PdfDocument(new PdfWriter(output))) {
+            image.drawOn(pdf, pdf.addNewPage(new PageSize(600, 600)), 10, 10, width, height);
         }
         return output.toByteArray();
     }

@@ -291,6 +291,139 @@ class JpegXlOptimizerTest {
     }
 
     @Test
+    void preservesJpegsWithEmbeddedIccProfilesEvenWhenResizing() {
+        var rgb = new byte[512 * 512 * 3];
+        for (int i = 0; i < rgb.length; i += 3) {
+            rgb[i] = (byte) 200;
+            rgb[i + 1] = (byte) 100;
+            rgb[i + 2] = (byte) 50;
+        }
+        var jpeg = RasterImages.asJpeg(ImageData.fromRgb(512, 512, rgb), 0.95f).samples();
+        var profile = java.awt.color.ICC_Profile.getInstance(java.awt.color.ColorSpace.CS_LINEAR_RGB).getData();
+        var iccJpeg = injectIccProfile(jpeg, profile);
+        var source = pdf(ImageData.fromJpeg(iccJpeg), false);
+        var resizeOptions = OptimizeOptions.builder()
+                .experimentalJpegXl(true)
+                .maxEdge(256)
+                .downsampleAbovePixelsPerInch(0)
+                .minimumSavingsBytes(1)
+                .minimumSavingsPercent(0)
+                .build();
+
+        var output = PdfOptimizer.recompress(source, resizeOptions, new JpegXlImageRecompressor());
+        try (var document = new PdfDocument(new PdfReader(output))) {
+            var image = document.importedImages().getFirst();
+            assertFalse(image.jpegXl(), "JPEG with embedded ICC profile must remain unchanged when resizing");
+            assertTrue(image.jpeg());
+            assertEquals(512, image.width());
+            assertEquals(512, image.height());
+        }
+    }
+
+    @Test
+    void preservesPdfPixelOrientationForExifOrientedJpegs() {
+        int width = 512, height = 256;
+        var rgb = new byte[width * height * 3];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                int offset = (y * width + x) * 3;
+                if (y < height / 2 && x < width / 2) {
+                    rgb[offset] = (byte) 220; rgb[offset + 1] = 20; rgb[offset + 2] = 20;
+                } else if (y < height / 2) {
+                    rgb[offset] = 20; rgb[offset + 1] = (byte) 220; rgb[offset + 2] = 20;
+                } else if (x < width / 2) {
+                    rgb[offset] = 20; rgb[offset + 1] = 20; rgb[offset + 2] = (byte) 220;
+                } else {
+                    rgb[offset] = (byte) 220; rgb[offset + 1] = (byte) 220; rgb[offset + 2] = 20;
+                }
+            }
+        }
+        var baseJpeg = RasterImages.asJpeg(ImageData.fromRgb(width, height, rgb), 0.95f).samples();
+
+        // Identity EXIF orientation (1) still encodes reversibly and stays upright.
+        for (var littleEndian : new boolean[] {false, true}) {
+            var identityPdf = pdf(ImageData.fromJpeg(injectExifOrientation(baseJpeg, 1, littleEndian)), false);
+            var out = PdfOptimizer.recompress(identityPdf, options(), new JpegXlImageRecompressor());
+            try (var document = new PdfDocument(new PdfReader(out))) {
+                var image = document.importedImages().getFirst();
+                assertTrue(image.jpegXl());
+                var decoded = image.decode().orElseThrow();
+                assertEquals(width, decoded.width());
+                assertEquals(height, decoded.height());
+                assertTrue((decoded.samples()[0] & 0xff) > 150 && (decoded.samples()[1] & 0xff) < 80);
+            }
+        }
+
+        // Non-identity EXIF orientations (3 = 180°, 6 = 90° CW) must never be rotated or flipped.
+        for (var orientation : new int[] {3, 6}) {
+            for (var littleEndian : new boolean[] {false, true}) {
+                var source = pdf(ImageData.fromJpeg(injectExifOrientation(baseJpeg, orientation, littleEndian)), false);
+                var reversibleOut = PdfOptimizer.recompress(source, options(), new JpegXlImageRecompressor());
+                try (var document = new PdfDocument(new PdfReader(reversibleOut))) {
+                    var image = document.importedImages().getFirst();
+                    assertFalse(image.jpegXl(), "Reversible JXL must skip EXIF orientation " + orientation);
+                    assertEquals(width, image.width());
+                    assertEquals(height, image.height());
+                }
+
+                var lossyOut = PdfOptimizer.recompress(source, options(),
+                        new JpegXlImageRecompressor(JpegXlOptions.photos(), JpegXlOptions.lossless()));
+                try (var document = new PdfDocument(new PdfReader(lossyOut))) {
+                    var image = document.importedImages().getFirst();
+                    assertTrue(image.jpegXl(), "Lossy JXL should encode upright samples for orientation " + orientation);
+                    assertEquals(width, image.width());
+                    assertEquals(height, image.height());
+                    var decoded = image.decode().orElseThrow();
+                    assertEquals(width, decoded.width());
+                    assertEquals(height, decoded.height());
+                    var samples = decoded.samples();
+                    assertTrue((samples[0] & 0xff) > 150 && (samples[1] & 0xff) < 80 && (samples[2] & 0xff) < 80,
+                            "Top-left quadrant must stay red for orientation " + orientation);
+                }
+            }
+        }
+    }
+
+    private static byte[] injectIccProfile(byte[] jpeg, byte[] profile) {
+        var prefix = "ICC_PROFILE\0".getBytes(StandardCharsets.US_ASCII);
+        var segmentLength = prefix.length + 2 + profile.length + 2;
+        var out = new ByteArrayOutputStream(jpeg.length + segmentLength + 2);
+        out.write(jpeg, 0, 2);
+        out.write(0xff);
+        out.write(0xe2);
+        out.write((segmentLength >>> 8) & 0xff);
+        out.write(segmentLength & 0xff);
+        out.writeBytes(prefix);
+        out.write(1);
+        out.write(1);
+        out.writeBytes(profile);
+        out.write(jpeg, 2, jpeg.length - 2);
+        return out.toByteArray();
+    }
+
+    private static byte[] injectExifOrientation(byte[] jpeg, int orientation, boolean littleEndian) {
+        byte[] app1 = littleEndian ? new byte[] {
+            (byte) 0xff, (byte) 0xe1, 0x00, 0x22,
+            'E', 'x', 'i', 'f', 0x00, 0x00,
+            'I', 'I', 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, (byte) orientation, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00
+        } : new byte[] {
+            (byte) 0xff, (byte) 0xe1, 0x00, 0x22,
+            'E', 'x', 'i', 'f', 0x00, 0x00,
+            'M', 'M', 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08, 0x00, 0x01,
+            0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, (byte) orientation, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00
+        };
+        var result = new byte[jpeg.length + app1.length];
+        result[0] = jpeg[0];
+        result[1] = jpeg[1];
+        System.arraycopy(app1, 0, result, 2, app1.length);
+        System.arraycopy(jpeg, 2, result, 2 + app1.length, jpeg.length - 2);
+        return result;
+    }
+
+    @Test
     void qualityDistancesProduceValidatedDifferentBitstreams() {
         var source = pixels(256, 192);
         byte[] previous = new byte[0];
