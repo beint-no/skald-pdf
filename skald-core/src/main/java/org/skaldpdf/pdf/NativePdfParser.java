@@ -945,11 +945,17 @@ final class NativePdfParser {
     }
 
     boolean safeToDeduplicateImage(CosStream stream) {
+        var dictionary = stream.dictionary();
+        if (!isName(dictionary.get("Subtype"), "Image")
+            || !(resolve(dictionary.get("Width")) instanceof CosNumber)
+            || !(resolve(dictionary.get("Height")) instanceof CosNumber)) {
+            return false;
+        }
         try {
             if (!embeddedImage(0, "", stream).safeToRecompress()) {
                 return false;
             }
-            return stream.dictionary().values().entrySet().stream()
+            return dictionary.values().entrySet().stream()
                 .filter(entry -> !entry.getKey().equals("Length"))
                 .allMatch(entry -> containsNoIndirectValues(entry.getValue()));
         } catch (RuntimeException unsupported) {

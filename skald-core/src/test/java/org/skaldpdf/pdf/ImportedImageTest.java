@@ -126,6 +126,21 @@ class ImportedImageTest {
     }
 
     @Test
+    void safeToDeduplicateImageRejectsNonImageStreamsWithoutThrowing() throws Exception {
+        var source = pdfWith(jpeg(64, 48, new Color(40, 110, 180)));
+        var parser = new NativePdfParser(source);
+        var content = new CosValue.CosStream(new CosValue.CosDictionary(java.util.Map.of()), new byte[] {1, 2, 3});
+        var missingWidth = new CosValue.CosStream(
+            new CosValue.CosDictionary(java.util.Map.of("Subtype", new CosValue.CosName("Image"))),
+            new byte[] {1, 2, 3}
+        );
+        assertFalse(parser.safeToDeduplicateImage(content));
+        assertFalse(parser.safeToDeduplicateImage(missingWidth));
+        var image = parser.imageXObjects(parser.pages().getFirst(), 1).getFirst();
+        assertTrue(parser.safeToDeduplicateImage(image.stream()));
+    }
+
+    @Test
     void fromRgbAndFromGrayRoundTripThroughTheWriter() {
         var gray = new byte[8 * 8];
         java.util.Arrays.fill(gray, (byte) 90);

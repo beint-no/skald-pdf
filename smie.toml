@@ -1,7 +1,7 @@
 [workspace]
 name = "skald-pdf"
 group = "no.beint.skaldpdf"
-version = "1.27.0"
+version = "1.27.1"
 modules = [
   "skald-barcode",
   "skald-brotli",
