@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-ReAI-Open-Source
 """Independently normalize Skald-generated, unencrypted Brotli PDFs for PDFBox.
 
 This is a test tool for Skald's writer format, not a general PDF parser. It reads

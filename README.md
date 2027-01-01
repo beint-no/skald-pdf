@@ -311,5 +311,5 @@ the Arlington PDF 2.0 rules.
 ## Contributing and license
 
 Contributions are welcome; start with [CONTRIBUTING.md](CONTRIBUTING.md).
-Skald PDF is licensed under the [Apache License 2.0](LICENSE). Bundled IBM Plex
+Skald PDF is licensed under the [ReAI Open Source License](LICENSE). Bundled IBM Plex
 font programs are separately available under the SIL Open Font License 1.1.
