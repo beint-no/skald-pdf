@@ -46,4 +46,4 @@ after changing them.
 - Optimize generation directly instead of relying on a whole-file cleanup pass.
 - Cite the relevant specification section when behavior is not self-evident.
 
-By contributing, you agree that your contribution is licensed under Apache 2.0.
+By contributing, you agree that your contribution is licensed under the [ReAI Open Source License](LICENSE).

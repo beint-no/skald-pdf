@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-ReAI-Open-Source
 """Independent test-only normalization of Skald experimental JXL PDFs via djxl.
 
 Reads Skald's Flate bootstrap xref and replaces /JXLDecode streams with RGB8 or
